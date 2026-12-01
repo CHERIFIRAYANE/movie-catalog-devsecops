@@ -1,0 +1,54 @@
+# This section includes base Calico installation configuration.
+# For more information, see: https://docs.tigera.io/calico/latest/reference/installation/api#operator.tigera.io/v1.Installation
+apiVersion: operator.tigera.io/v1
+kind: Installation
+metadata:
+  name: default
+spec:
+  # Configures Calico networking.
+  calicoNetwork:
+    ipPools:
+      - name: default-ipv4-ippool
+        blockSize: 26
+        cidr: 10.1.0.0/16
+        encapsulation: VXLANCrossSubnet
+        natOutgoing: Enabled
+        nodeSelector: all()
+
+---
+# This section configures the Calico API server.
+# For more information, see: https://docs.tigera.io/calico/latest/reference/installation/api#operator.tigera.io/v1.APIServer
+apiVersion: operator.tigera.io/v1
+kind: APIServer
+metadata:
+  name: default
+spec: {}
+
+---
+# Configures the Calico Goldmane flow aggregator.
+apiVersion: operator.tigera.io/v1
+kind: Goldmane
+metadata:
+  name: default
+
+---
+# Configures the Calico Whisker observability UI.
+apiVersion: operator.tigera.io/v1
+kind: Whisker
+metadata:
+  name: default
+
+# in summary, that's what calico does:
+# Calico gives three things: the CNI (pod IPs and routing), the policy enforcement, and observability extras (Goldmane and Whisker)
+# calico is a CNI plugin that provides networking for Kubernetes clusters. It assigns IP addresses to pods and manages the routing of network traffic between them. Calico also provides network policy enforcement, allowing you to define rules that control which pods can communicate with each other. Additionally, Calico includes observability features such as Goldmane and Whisker, which provide insights into network traffic and performance within the cluster.
+
+# Important distictions that I have to keep in mind:
+# first, calico creates a namespace called calico-system, which contains the calico pods and daemonsets.
+# The calico-node DaemonSet is what makes each node a working network node, by writing the CNI config on it. That’s the part that turned the nodes Ready.
+# example: running `kubectl get pods -n calico-system` gave this:
+#calico-node-8jz57                        1/1     Running   0          24h   172.20.0.3   cka-control-plane   <none>           <none>
+#calico-node-fpqkd                        1/1     Running   0          24h   172.20.0.4   cka-worker          <none>           <none>
+#calico-node-vg8rm                        1/1     Running   0          24h   172.20.0.2   cka-worker2         <none>           <none>
+
+# You have to differentiate between static pods and deomonsets:
+# The control-plane components (etcd, API server, scheduler, controller-manager) are static pods on the control-plane node, calico creates CRDs and a deamonset on the worker nodes, which is what makes them ready. The calico-node deamonset runs on each worker node and configures the CNI plugin to provide networking for the pods running on that node. It also enforces network policies and provides observability features such as Goldmane and Whisker.

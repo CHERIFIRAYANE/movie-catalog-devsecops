@@ -1,0 +1,11 @@
+# Secrets **/means in any folder, ignore all .env file or .env.* 
+**/.env
+**/.env.*
+
+# Local files the app doesn't need
+**/__pycache__
+**/*.pyc
+.venv
+staticfiles
+Dockerfile
+.dockerignore

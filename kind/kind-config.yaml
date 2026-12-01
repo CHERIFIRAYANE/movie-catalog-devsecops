@@ -1,0 +1,36 @@
+# You have to keep in mind that kind nodes are actually docker containers
+# running on the local machine: we have defined the container port as 30080: and host port 80: so the request goes from the host at port 80, toi the contianer port 30080, the service port as defined in any service configuration file
+
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+
+nodes:
+  - role: control-plane # the brain, the contains the api server, scheduler, controller manager, etcd etc...
+    extraPortMappings:
+      - containerPort: 30080
+        hostPort: 80
+
+  - role: worker # the worker node (in reality it's a docker container)
+  - role: worker # the second worker node, that has the kubelet agent, kube-proxy for networking, and the container runtime to run the nodes.
+
+networking:
+  disableDefaultCNI: true # disabling the default CNI (we will be using calico instead, open source, to enforce network policies)
+  podSubnet: 10.1.0.0/16 #
+
+
+# Summary of kubernetes Networking:
+
+# First: CoreDNS=> only between pods, and between pods and services
+# second: CoreDNS: translates the service name (example: backend-service) to a Virtual IP (VIP) that is assinged to the service (meaning that only kubeproxy uses it in its rules, and it's not a real assigned ip)
+# ServiceIP: Stable Virtual IP for the group of pods (backend-service has 3 pods, and the service has a VIP that is used to access the pods, and it is stable, meaning that it doesn't change even if the pods are recreated)
+# Third: kube-proxy: writes rules that traslate service VIP to the real pod IPs (running on each node, load balances the requests to the pods, exected by the kernel, uses Iptables for DNAT (Destination NAT) to the pod IPs, and it is not aware of the service name, only the VIP)
+# Fourth: the CNI: or calico: routes that packet to the exact pod ip and target port.
+
+#example:
+# kubectl get svc
+#NAME               TYPE        CLUSTER-IP      EXTERNAL-IP   PORT(S)   AGE
+#frontend-service   ClusterIP   10.99.246.189   <none>        80/TCP    10d
+#kubernetes         ClusterIP   10.96.0.1       <none>        443/TCP   268d: this is the frontend VIP
+
+#Yes. 10.99.246.189 is the frontend’s virtual IP (VIP), and it’s the Service’s own fixed address. No pod or interface owns it, and it only exists as kube-proxy rules
+

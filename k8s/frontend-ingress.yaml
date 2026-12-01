@@ -1,0 +1,24 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: frontend-network-policy
+spec:
+  podSelector:
+    matchLabels:
+      app: frontend # we are protecting the frontend pods
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: traefik
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
+      ports: #this is the destination port, so it's the frontend service port: (port 80)
+        - protocol: TCP
+          port: 80
+
+# Read it as a sentence: "frontend pods accept traffic from Traefik, on port 80".
+

@@ -1,0 +1,7 @@
+service:
+  spec:
+    type: NodePort
+
+ports:
+  web:
+    nodePort: 30080 #Kind uses containers for the nodes, they are listenign on port 30800, so the traefik service must listen on a nodePort service at the same port number.

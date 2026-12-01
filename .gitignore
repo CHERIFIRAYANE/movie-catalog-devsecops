@@ -1,0 +1,64 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg
+*.egg-info/
+dist/
+build/
+.env
+.venv
+env/
+venv/
+ENV/
+db.sqlite3
+
+# Node / React
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.next/
+out/
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+*.swp
+
+# Misc
+*.log
+.coverage
+htmlcov/
+.run-state/
+
+# Dataset
+movies.csv
+*.tar.gz
+
+
+# Secrets, .env.* mean any file that starts with .env. For example, .env.production, .env.development, etc., except: (that's the ! file, do not ignore it, it contain the variable names and placeholder for replication)
+
+.env.* 
+!.env.example
+postgres-secret.yaml
+backend-secret.yaml
+
+
+# Dataset copy in the project root
+/tmdb_5000_movies.csv
+
+

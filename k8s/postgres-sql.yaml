@@ -1,0 +1,92 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  labels:
+    app: postgres-deployment
+  name: postgres-deployment
+spec:
+  replicas: 1
+  # A statfulset creates pods with fixed identities, example: postgres-0 and postgres-1: it has to have a serviceName declaration, used by coreDNS for name resolution
+  # also, we have to create a headless service for the stateful set, so that the pods can be accessed by their fixed identities, and not by a load balancer or a cluster IP. The headless service is created in the postgres-service.yaml file.
+  serviceName: postgres-service
+  selector:
+    matchLabels:
+      app: postgres
+
+  template:
+    metadata:
+      creationTimestamp: null
+      labels:
+        app: postgres
+    spec:
+      containers:
+        - image: postgres:16
+          name: postgres
+          imagePullPolicy: IfNotPresent
+
+          ports:
+            - containerPort: 5432
+              name: postgres
+              protocol: TCP
+
+          envFrom:
+            - configMapRef: # So there is a difference between ConfigMapRef and ConfigMapKeyRef: ConfigMapRef is used to reference a ConfigMap as a whole, while ConfigMapKeyRef is used to reference a specific key within a ConfigMap. In this case, we are using ConfigMapRef to reference the entire postgres-config ConfigMap, which contains all the necessary environment variables for the Postgres container.
+                name: postgres-config
+            - secretRef:
+                name: postgres-secret
+
+          env:
+            # PGDATA: folder where PostgreSQL stores its database files.
+            # Set to a sub-folder of the mounted volume, because the volume root can
+            # contain "lost+found" and PostgreSQL refuses to initialize in a
+            # non-empty directory.
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+
+          volumeMounts:
+            - name: postgres-pvc # the same name as the volume claim template below, where we defined the pvc
+              mountPath: /var/lib/postgresql/data # this is the path where PostgreSQL stores its database files.
+
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+
+          readinessProbe:
+            exec:
+              command:
+                - pg_isready
+                - -U
+                - postgres
+                - -d
+                - movie_db
+
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+
+  volumeClaimTemplates: # here we define the PVC that we will be mounting to the postgres container above, it has a storage request of 1Gi, and it will be mounted to the container at /var/lib/postgresql/data, which is where PostgreSQL stores its database files. This is a security best practice, as it prevents the container from writing to the root filesystem.
+    - metadata:
+        name: postgres-pvc #this is the name of the volume that will be created by the PVC, and it will be used to mount the volume to the container at /var/lib/postgresql/data
+
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi
+
+# Summary:
+
+# The backend needs five values (Env variable) to connecte to postgres database: DATABASE_DB, DATABASE_USER, DATABASE_PASSWORD, DATABASE_HOST, and DATABASE_PORT
+
+# On the other hand: Postgres needs three values (Env variable) to create the database and the user: POSTGRES_DB, POSTGRES_USER, and POSTGRES_PASSWORD. The other two values (POSTGRES_HOST and POSTGRES_PORT) are not needed because Postgres is running in the same pod as the backend, so it can use localhost and the default port 5432.
+
+# we pass these ENV variables through var and varFrom inidcators in the yaml configuration files
+
+# VarFrom: references the values and keys inside secrets and configmaps, takes the key: assings it as the name of the variable: takes the values of the key: assings it as the values of the ENV variable
+
+# var: you define the name of the variable and it's value: so the solution: create a set of secrets and config maps: for postgres: we will use them as varFrom, for the backend, we will be using the values of the key only and name them as we want

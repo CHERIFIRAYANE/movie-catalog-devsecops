@@ -1,0 +1,78 @@
+apiVersion: apps/v1
+kind: Deployment
+
+# Metadate for the deployment object
+
+metadata:
+  labels:
+    app: frontend-deployment
+  name: frontend-deployment
+
+# State of the deployment, number of pods, template for the pods, strategy for updating the pods...
+
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: frontend #selectors.matchLables.app = template.metdate.labels.app (ensure the dep object is managing the correct pods with the same label)
+
+  template:
+    metadata:
+      labels:
+        app: frontend #same name as the selector label to ensure the deployment object is managing the correct pods with the specific label
+    spec:
+      containers:
+        - image: frontend:0.2.0
+          imagePullPolicy: IfNotPresent
+          name: frontend
+
+          ports:
+            - containerPort: 80 #containePort: is the port that the container exposes
+              protocol: TCP
+              name: http
+
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 80
+            initialDelaySeconds: 5 #the initial delay before the first probe is initiated, in this case, 5 seconds after the container starts, the probe will be initiated
+            periodSeconds: 10 #the period between each probe, in this case, the probe will be initiated every 10 seconds
+            timeoutSeconds: 5 #the timeout for each probe, in this case, if the probe takes more than 5 seconds, it will be considered as failed
+            failureThreshold: 3 # the number of consecutive failures for the probe to be considered as failed, in this case, if the probe fails 3 times consecutively, the container will be considered as unhealthy and will be restarted
+
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 80
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            timeoutSeconds: 2
+            failureThreshold: 3
+
+          resources:
+            requests:
+              cpu: 250m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 128Mi
+
+---
+apiVersion: v1
+kind: Service
+
+metadata:
+  name: frontend-service
+  labels:
+    app: frontend-service
+
+spec:
+  type: ClusterIP
+  selector:
+    app: frontend
+
+  ports:
+    - name: http
+      protocol: TCP
+      port: 80 #Entry point for the real world traffic, the service will listen on port 80, receive on port 80, then redirects to the port of the container, in this case, is also port 80: so targetPot = ContainerPort
+      targetPort: 80

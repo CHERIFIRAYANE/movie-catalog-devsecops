@@ -1,0 +1,151 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  generation: 1
+  labels:
+    app: backend-deployment
+  name: backend-deployment
+  namespace: default
+
+spec:
+  progressDeadlineSeconds: 600
+  replicas: 1
+  revisionHistoryLimit: 10
+  selector:
+    matchLabels:
+      app: backend-deployment
+  strategy:
+    rollingUpdate:
+      maxSurge: 25%
+      maxUnavailable: 25%
+    type: RollingUpdate
+
+  template:
+    metadata:
+      creationTimestamp: null
+      labels:
+        app: backend-deployment
+    spec:
+      containers:
+        - image: backend:0.2.0
+          imagePullPolicy: IfNotPresent
+          name: backend
+
+          env: # to allow the liveness and readiness probes to work with Django, we need to set the ALLOWED_HOSTS environment variable to include the hostnames used in the probes
+            - name: ALLOWED_HOSTS
+              value: "backend,localhost,127.0.0.1,backend-service" #the values are seperated by a comma, so the first time i left spaces, so it was considered as a part of the value!!, so the configuration was not working, when i forwarded the backend service to port 8000, and added localhost to the list of allowed host through the env variable, it wasn't working cause i was allowing space+localhost, and not localhost!
+
+            - name: DATABASE_HOST
+              valueFrom:
+                configMapKeyRef:
+                  name: postgres-config
+                  key: POSTGRES_HOST
+
+            - name: DATABASE_PORT
+              valueFrom:
+                configMapKeyRef:
+                  name: postgres-config
+                  key: POSTGRES_PORT
+
+            - name: DATABASE_NAME
+              valueFrom:
+                configMapKeyRef:
+                  name: postgres-config
+                  key: POSTGRES_DB
+
+            - name: DATABASE_USER
+              valueFrom:
+                configMapKeyRef: # we are only referencing the key, and taking the value of that key
+                  name: postgres-config
+                  key: POSTGRES_USER
+
+            - name: DATABASE_PASSWORD # the name of the variable
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: POSTGRES_PASSWORD
+
+            - name: SECRET_KEY # the name of the variable
+              valueFrom:
+                secretKeyRef:
+                  name: backend-secret
+                  key: SECRET_KEY
+
+          securityContext:
+            privileged: false #this means that the container cannot access host resources and cannot run as root
+            readOnlyRootFilesystem: true # this means that the container cannot write to the root filesystem, which is a security best practice
+            allowPrivilegeEscalation: false # no sudo privileges, which is a security best practice
+            runAsNonRoot: true # this is telling kubernetes to start the container only if it can verify that it is not running as root
+            runAsUser: 10001 # this is telling kubernetes to start the container as a non-root user with the UID 10001, which is a security best practice
+            runAsGroup: 10001 # this is telling kubernetes to start the container as a non-root group with the GID 10001, which is a security best practice
+
+          volumeMounts: # readOnlyRootFilesystem is set to true, so we need to mount a volume to allow Gunicorn to write its temporary files (it uses /temp by default). This is a security best practice, as it prevents the container from writing to the root filesystem.
+            - name: tmp
+              mountPath: /tmp
+
+          ports:
+            - containerPort: 8000
+              protocol: TCP
+              name: http
+
+          livenessProbe:
+            httpGet:
+              path: /api/health/
+              port: 8000
+              httpHeaders: # adding http header to the probe to avoid 400 error from django, because it blocks requests without a valid host header
+                - name: Host
+                  value: backend
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 5
+
+          readinessProbe:
+            httpGet:
+              path: /api/health/
+              port: 8000
+              httpHeaders:
+                - name: Host
+                  value: backend
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            timeoutSeconds: 2
+
+          resources:
+            requests:
+              cpu: 250m
+              memory: 250Mi #initally i have set the memory (the requested ram so that the scheduler can schedule the pod, 64 was intially not enought, the process was sending sigkill requests, so the database was not migrating)
+            limits:
+              cpu: 500m
+              memory: 500Mi
+
+          terminationMessagePath: /dev/termination-log
+          terminationMessagePolicy: File
+
+      volumes: # first, create the volume called temp, then mount it to the container at /tmp
+        - name: tmp
+          emptyDir: {} # provided a temporary directory for the pod to write the temp files, it disappears once the pod is deleted, which is a security best practice
+
+      dnsPolicy: ClusterFirst
+      restartPolicy: Always
+      schedulerName: default-scheduler
+      terminationGracePeriodSeconds: 30
+
+---
+apiVersion: v1
+kind: Service
+
+metadata:
+  name: backend-service
+  labels:
+    app: backend-service
+
+spec:
+  type: ClusterIP
+  selector:
+    app: backend-deployment
+
+  ports:
+    - name: http
+      protocol: TCP
+      port: 8000 #Entry point for the real world traffic, the service will listen on port 80, receive on port 80, then redirects to the port of the container, in this case, is also port 80: so targetPot = ContainerPort
+      targetPort: 8000
