@@ -16,9 +16,9 @@ spec:
           podSelector:
             matchLabels:
               app.kubernetes.io/name: traefik
-      ports: #this is the destination port, so it's the frontend service port: (port 80)
+      ports:
         - protocol: TCP
-          port: 80
+          port: 8080 # this is the pod port (the port where the pod container listen on)
 
-# Read it as a sentence: "frontend pods accept traffic from Traefik, on port 80".
 
+# Read it as a sentence: "frontend pods accept traffic from Traefik, on port 8080".

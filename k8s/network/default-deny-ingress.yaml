@@ -1,0 +1,11 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+spec:
+  podSelector: {} # {} = ALL pods in the namespace
+  policyTypes:
+    - Ingress # this policy controls incoming traffic...
+      # ...and has no "ingress:" rules, so it allows nothing
+
+#i control ingress traffic, and in this case, i allow nothing, deny all policy!
