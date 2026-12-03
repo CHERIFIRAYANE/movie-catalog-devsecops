@@ -6,7 +6,7 @@ metadata:
   name: postgres-deployment
 spec:
   replicas: 1
-  # A statfulset creates pods with fixed identities, example: postgres-0 and postgres-1: it has to have a serviceName declaration, used by coreDNS for name resolution
+  # A statful set creates pods with fixed identities, example: postgres-0 and postgres-1: it has to have a serviceName declaration, used by coreDNS for name resolution
   # also, we have to create a headless service for the stateful set, so that the pods can be accessed by their fixed identities, and not by a load balancer or a cluster IP. The headless service is created in the postgres-service.yaml file.
   serviceName: postgres-service
   selector:
@@ -19,9 +19,27 @@ spec:
       labels:
         app: postgres
     spec:
+      # serviceaccount for postgres pods
+      serviceAccountName: postgres
+      #security context at pod level
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      #container configuration
       containers:
         - image: postgres:16
           name: postgres
+          #security context at container level
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+
           imagePullPolicy: IfNotPresent
 
           ports:
@@ -68,6 +86,8 @@ spec:
             periodSeconds: 10
             timeoutSeconds: 5
             failureThreshold: 6
+
+            #the name of the service account to use for the pod, in this case, the postgres service account, which is defined in the serviceaccounts.yaml file
 
   volumeClaimTemplates: # here we define the PVC that we will be mounting to the postgres container above, it has a storage request of 1Gi, and it will be mounted to the container at /var/lib/postgresql/data, which is where PostgreSQL stores its database files. This is a security best practice, as it prevents the container from writing to the root filesystem.
     - metadata:

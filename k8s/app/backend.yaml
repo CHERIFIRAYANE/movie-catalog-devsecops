@@ -5,7 +5,6 @@ metadata:
   labels:
     app: backend-deployment
   name: backend-deployment
-  namespace: default
 
 spec:
   progressDeadlineSeconds: 600
@@ -26,6 +25,7 @@ spec:
       labels:
         app: backend-deployment
     spec:
+      serviceAccountName: backend
       containers:
         - image: backend:0.2.0
           imagePullPolicy: IfNotPresent
@@ -78,6 +78,11 @@ spec:
             runAsNonRoot: true # this is telling kubernetes to start the container only if it can verify that it is not running as root
             runAsUser: 10001 # this is telling kubernetes to start the container as a non-root user with the UID 10001, which is a security best practice
             runAsGroup: 10001 # this is telling kubernetes to start the container as a non-root group with the GID 10001, which is a security best practice
+            seccompProfile:
+              type: RuntimeDefault
+            capabilities:
+              drop:
+                - ALL
 
           volumeMounts: # readOnlyRootFilesystem is set to true, so we need to mount a volume to allow Gunicorn to write its temporary files (it uses /temp by default). This is a security best practice, as it prevents the container from writing to the root filesystem.
             - name: tmp

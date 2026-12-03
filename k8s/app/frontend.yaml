@@ -21,20 +21,21 @@ spec:
       labels:
         app: frontend #same name as the selector label to ensure the deployment object is managing the correct pods with the specific label
     spec:
+      serviceAccountName: frontend #the name of the service account to use for the pod, in this case, the frontend service account, which is defined in the serviceaccounts.yaml file
       containers:
-        - image: frontend:0.2.0
+        - image: frontend:0.3.1
           imagePullPolicy: IfNotPresent
           name: frontend
 
           ports:
-            - containerPort: 80 #containePort: is the port that the container exposes
+            - containerPort: 8080 #containePort: is the port that the container exposes
               protocol: TCP
               name: http
 
           livenessProbe:
             httpGet:
               path: /healthz
-              port: 80
+              port: 8080
             initialDelaySeconds: 5 #the initial delay before the first probe is initiated, in this case, 5 seconds after the container starts, the probe will be initiated
             periodSeconds: 10 #the period between each probe, in this case, the probe will be initiated every 10 seconds
             timeoutSeconds: 5 #the timeout for each probe, in this case, if the probe takes more than 5 seconds, it will be considered as failed
@@ -43,11 +44,20 @@ spec:
           readinessProbe:
             httpGet:
               path: /healthz
-              port: 80
+              port: 8080
             initialDelaySeconds: 15
             periodSeconds: 20
             timeoutSeconds: 2
             failureThreshold: 3
+
+          securityContext:
+            allowPrivilegeEscalation: false #disables privilege escalation for the container, which is a security best practice
+            runAsNonRoot: true #ensures that the container is running as a non-root user, which is a security best practice
+            capabilities:
+              drop:
+                - ALL #drops all capabilities for the container, which is a security best practice
+            seccompProfile:
+              type: RuntimeDefault #enables seccomp for the container, which is a security best practice
 
           resources:
             requests:
@@ -75,4 +85,4 @@ spec:
     - name: http
       protocol: TCP
       port: 80 #Entry point for the real world traffic, the service will listen on port 80, receive on port 80, then redirects to the port of the container, in this case, is also port 80: so targetPot = ContainerPort
-      targetPort: 80
+      targetPort: 8080 #the port that the service will redirect the traffic to, in this case, the container is exposing port 8080, so the service will redirect the traffic to port 8080 of the container
