@@ -12,7 +12,22 @@ Browser ── http://localhost ──► kind node :30080 ──► Traefik (In
                                                      │                                        │
                                                      │                                        ▼
                                                      │                          postgres-service :5432 ──► PostgreSQL (StatefulSet + PVC)
-                                                     └── /    ──► frontend-service :80  ──► React (nginx)
+                                                     └── /    ──► frontend-service :80  ──► React (nginx :8080)
+```
+
+Everything runs in the `devsecops` namespace. Allowed network flows (everything else is denied, in both directions):
+
+```text
+  ns traefik                         ns devsecops
+ ┌───────────┐                      ┌────────────┐
+ │           │────── :8080 ────────►│  frontend  │   (no egress)
+ │  Traefik  │                      └────────────┘
+ │   pods    │                      ┌────────────┐                ┌────────────┐
+ │           │────── :8000 ────────►│  backend   │──── :5432 ────►│  postgres  │   (no egress)
+ └───────────┘                      └────────────┘                └────────────┘
+                                          │ :53 UDP + TCP
+                                          ▼
+                                    ns kube-system: CoreDNS
 ```
 
 ## What is implemented
@@ -28,8 +43,13 @@ Browser ── http://localhost ──► kind node :30080 ──► Traefik (In
 **Security**
 - No secrets in Git: real Secrets are ignored, and only templates with placeholder values are committed.
 - The backend refuses to start without a real `SECRET_KEY` and database password (fail closed), and the image is built without secrets.
-- Backend container: non-root user (UID 10001), read-only root filesystem, no privilege escalation.
-- NetworkPolicies: only Traefik can reach the frontend and backend, and only the backend can reach PostgreSQL.
+- Dedicated namespace `devsecops`, with Pod Security Admission set to `enforce: restricted`: any pod running as root, without a seccomp profile or with capabilities is refused.
+- Every container runs as non-root, with no privilege escalation, all Linux capabilities dropped and the `RuntimeDefault` seccomp profile:
+  - backend: UID 10001, read-only root filesystem;
+  - frontend: `nginx-unprivileged` (UID 101) listening on 8080 instead of 80;
+  - PostgreSQL: starts directly as UID 999, with `fsGroup` for its volume.
+- One ServiceAccount per app, with `automountServiceAccountToken: false`: no pod gets an API token, since none of them calls the API server.
+- Default-deny NetworkPolicies for ingress **and** egress, plus one policy per allowed flow: Traefik → frontend/backend, backend → PostgreSQL, backend → CoreDNS. No pod can reach the Internet.
 - RBAC: example Roles and a RoleBinding for a ServiceAccount, following least privilege.
 - Repository scanned with gitleaks before publishing.
 
@@ -40,12 +60,14 @@ backend/          Django REST API and its Dockerfile
 frontend/         React (Vite) app served by nginx, and its Dockerfile
 kind/             kind cluster config and Calico custom resources
 k8s/
+  namespace.yaml  the devsecops namespace, with its Pod Security labels
   app/            backend and frontend Deployments and Services
   database/       PostgreSQL StatefulSet, Service and ConfigMap
-  network/        Ingress and NetworkPolicies
-  rbac/           Roles and RoleBindings
+  network/        Ingress, default-deny and allow NetworkPolicies
+  rbac/           ServiceAccounts, Roles and RoleBindings
   traefik/        Helm values for Traefik
   examples/       Secret templates with placeholder values (never apply them as they are)
+  tests/          netpol-test: a restricted test pod to check what the NetworkPolicies block
 docs/
   learning-log.md my learning log: commands, problems met and how I fixed them
 ```
@@ -85,16 +107,26 @@ The images are built locally and copied into the kind nodes, so no registry is n
 The movie data is not in Git. Download `tmdb_5000_movies.csv` from the [TMDB 5000 Movie Dataset](https://www.kaggle.com/datasets/tmdb/tmdb-movie-metadata) and save it as `backend/movies.csv` before building the backend image.
 
 ```powershell
-# Frontend: the API URL is baked in at build time; /api is relative, so Traefik routes it
-docker build --build-arg VITE_API_URL=/api -t frontend:0.2.0 frontend
-kind load docker-image frontend:0.2.0 --name cka
+# Frontend: the API URL is baked in at build time (default /api, relative, so Traefik routes it)
+# Runs as non-root nginx (UID 101) on port 8080
+docker build -t frontend:0.3.1 frontend
+kind load docker-image frontend:0.3.1 --name cka
 
 # Backend: built without secrets, runs as UID 10001
 docker build -t backend:0.2.0 backend
 kind load docker-image backend:0.2.0 --name cka
 ```
 
-### 4. Secrets (never committed)
+### 4. Namespace and ServiceAccounts (`k8s/namespace.yaml`, `k8s/rbac/`)
+
+```powershell
+kubectl apply -f k8s/namespace.yaml                # devsecops, Pod Security "restricted" enforced
+kubectl apply -f k8s/rbac -n devsecops             # one ServiceAccount per app (no token), example Roles
+```
+
+Every following command uses `-n devsecops`.
+
+### 5. Secrets (never committed)
 
 The real Secrets are not in this repository. `k8s/examples/` only shows their shape with `change-me` values, and the backend refuses to start with `change-me`. **Generate your own values** and create the Secrets directly in the cluster:
 
@@ -106,8 +138,8 @@ $dbPassword = [Convert]::ToBase64String($bytes)
 $secretKey = [Convert]::ToBase64String($bytes)
 
 # One Secret per consumer: PostgreSQL and the backend each get only what they need
-kubectl create secret generic postgres-secret --from-literal=POSTGRES_PASSWORD=$dbPassword
-kubectl create secret generic backend-secret --from-literal=SECRET_KEY=$secretKey
+kubectl create secret generic postgres-secret -n devsecops --from-literal=POSTGRES_PASSWORD=$dbPassword
+kubectl create secret generic backend-secret -n devsecops --from-literal=SECRET_KEY=$secretKey
 
 # Remove the values from the shell session
 Remove-Variable bytes, dbPassword, secretKey
@@ -115,43 +147,56 @@ Remove-Variable bytes, dbPassword, secretKey
 
 Things to know:
 - `POSTGRES_PASSWORD` is only used when the database volume is created for the first time. To change it later, you also need `ALTER USER postgres PASSWORD '...'` inside PostgreSQL.
-- Creating Secrets from the command line keeps the values out of files, so they can't be committed by mistake. Sealed Secrets are planned for v0.2.
+- Creating Secrets from the command line keeps the values out of files, so they can't be committed by mistake. A secrets manager (Vault / OpenBao) is planned.
 
-### 5. Database (folder `k8s/database/`)
+### 6. Database (folder `k8s/database/`)
 
 ```powershell
-kubectl apply -f k8s/database
-kubectl rollout status statefulset/postgres-deployment
+kubectl apply -f k8s/database -n devsecops
+kubectl rollout status statefulset/postgres-deployment -n devsecops
 ```
 
-### 6. Application (folder `k8s/app/`)
+### 7. Application (folder `k8s/app/`)
 
 ```powershell
-kubectl apply -f k8s/app
-kubectl rollout status deployment/backend-deployment
-kubectl rollout status deployment/frontend-deployment
+kubectl apply -f k8s/app -n devsecops
+kubectl rollout status deployment/backend-deployment -n devsecops
+kubectl rollout status deployment/frontend-deployment -n devsecops
 
 # Create the tables, then import the movies
-kubectl exec deployment/backend-deployment -- python manage.py migrate
-kubectl exec deployment/backend-deployment -- python manage.py import_movies --csv /app/movies.csv
+kubectl exec -n devsecops deployment/backend-deployment -- python manage.py migrate
+kubectl exec -n devsecops deployment/backend-deployment -- python manage.py import_movies --csv /app/movies.csv
 ```
 
-### 7. Network and RBAC (folders `k8s/network/` and `k8s/rbac/`)
+### 8. Network (folder `k8s/network/`)
 
 ```powershell
-kubectl apply -f k8s/network   # Ingress + NetworkPolicies
-kubectl apply -f k8s/rbac      # example Roles and RoleBinding
+kubectl apply -f k8s/network -n devsecops   # Ingress + default-deny + allowed flows
 ```
 
 Open http://localhost: Traefik sends `/api` to the backend and everything else to the frontend.
 
 **Never run `kubectl apply -f k8s/examples`**: it would replace your real Secrets with `change-me`.
 
+### 9. Check what is blocked (optional)
+
+```powershell
+kubectl apply -f k8s/tests/netpol-test.yaml -n devsecops
+kubectl exec -n devsecops netpol-test -- nc -zv -w 2 postgres-service 5432   # bad address: no DNS for this pod
+kubectl exec -n devsecops netpol-test -- wget -qO- -T 3 http://example.com    # bad address: no egress
+kubectl run psa-test --image=nginx -n devsecops                              # Forbidden: Pod Security "restricted"
+kubectl delete pod netpol-test -n devsecops
+```
+
 ## Roadmap
 
 - [x] v0.0: app running on kind with Ingress, NetworkPolicies and basic RBAC; secrets removed from Git
 - [ ] v0.1: tested quick start on a fresh cluster, first public release
-- [ ] v0.2: hardening (Sealed Secrets, default-deny NetworkPolicies, Pod Security Admission, non-root frontend, one ServiceAccount per app)
+- [ ] v0.2: hardening
+  - [x] dedicated namespace, one ServiceAccount per app without API token
+  - [x] Pod Security Admission `restricted`, every container non-root (including nginx on 8080)
+  - [x] default-deny NetworkPolicies for ingress and egress, only the needed flows allowed
+  - [ ] secrets manager (Vault / OpenBao)
 - [ ] v0.3: CI with GitHub Actions (tests, build, manifest validation)
 - [ ] v0.4: supply chain security (gitleaks, Semgrep, Trivy, images on GHCR, SBOM, Cosign signatures)
 - [ ] v0.5: Helm chart and GitOps with Argo CD

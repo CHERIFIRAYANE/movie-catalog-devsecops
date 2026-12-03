@@ -21,6 +21,8 @@ frontend, Django REST backend, PostgreSQL) on Kubernetes, by hand.
 14. [kubectl cheat sheet](#14-kubectl-cheat-sheet)
 15. [Glossary](#15-glossary)
 16. [Installation guides: kind, Calico, Traefik](#16-installation-guides-kind-calico-traefik)
+17. [Authentication: certificates, the CA and tokens](#17-authentication-certificates-the-ca-and-tokens)
+18. [Hardening: namespace, ServiceAccounts, Pod Security and NetworkPolicies](#18-hardening-namespace-serviceaccounts-pod-security-and-networkpolicies)
 
 ---
 
@@ -1927,3 +1929,620 @@ helm uninstall traefik -n traefik
 8. Traefik with Helm → Ingress `movie-ingress` → test `http://localhost/`.
 9. NetworkPolicies (postgres, backend, frontend) → test with `np-test` pods.
 10. RBAC: ServiceAccounts, Roles, RoleBindings → test with `kubectl auth can-i`.
+
+---
+
+## 17. Authentication: certificates, the CA and tokens
+
+### The one sentence to remember
+
+> **The CA is not a public service.** It only signs what its owner decides to sign.
+> So a successful attack depends on access to the CA's private key, which sits on the
+> control plane: that's why the control plane must be the most protected part.
+
+### Every request goes through three checks
+
+```text
+Request ──► 1. Authentication ──► 2. Authorization ──► 3. Admission ──► etcd
+            "Who are you?"        "Are you allowed?"   "Is this object OK?"
+            certificate / token   RBAC                 PSA, policies...
+```
+
+Certificates and tokens are only about **step 1**. With no RoleBinding, an authenticated
+identity can do nothing (like the `default` ServiceAccount: default **identity**, not
+default **permissions**).
+
+### What a certificate contains
+
+```text
+┌─────────────── certificate ───────────────┐
+│ Name:        kube-apiserver                │
+│ Valid for:   kubernetes.default.svc,       │
+│              10.96.0.1, localhost...       │  ◄── all of this
+│ Public key:  (the API server's)            │      is signed
+│ Validity:    Nov 2026 → Nov 2027           │      together
+│ Issuer:      kubernetes (the cluster CA)   │
+├────────────────────────────────────────────┤
+│ CA signature over everything above         │  ◄── made with the CA PRIVATE key
+└────────────────────────────────────────────┘
+```
+
+- The certificate is **public**: it's sent to every client. Copying it gives nothing.
+- The **private key** is the secret: it never leaves its owner.
+- The CA signature **links a name to a public key**. Change anything (name, key...)
+  and the signature no longer matches.
+
+On my kind cluster: `/etc/kubernetes/pki/apiserver.crt` (+ `apiserver.key`), signed by
+`/etc/kubernetes/pki/ca.crt` (+ `ca.key`). The CA is `CN = kubernetes`, signed by itself
+(a **root CA**), valid until 2036.
+
+### How the API server gets its certificate (issuing, done once)
+
+```text
+API server                                 CA (ca.key, on the control plane)
+    │
+    │ 1. creates its key pair
+    │    apiserver.key (private, stays here)
+    │    + public key
+    │
+    │ 2. builds a request (CSR):
+    │    "my name is kube-apiserver,
+    │     here is my public key"
+    │    and signs it with ITS private key
+    │    (proves it owns that key)
+    │ ─────────────── CSR ───────────────────►│
+    │                                         │ 3. the owner of the CA decides
+    │                                         │    to accept, then signs:
+    │                                         │    hash(content) + CA PRIVATE key
+    │                                         │    = CA signature
+    │ ◄──────── signed certificate ───────────│
+    │
+    │ 4. apiserver.crt + apiserver.key
+```
+
+On kind, `kubeadm` does all of this automatically when the cluster is created (it has
+`ca.key`, so it signs directly).
+
+### How a client checks the API server (at every connection)
+
+The client already has the CA certificate (= the CA **public** key), given in advance:
+`ca.crt` in every pod, `certificate-authority-data` in my kubeconfig.
+
+```text
+1. Is the certificate genuine?
+   received content ──SHA-256──► fingerprint A      (the client computes it)
+   CA signature ──CA PUBLIC key──► fingerprint B     (the one the CA signed)
+   A == B ?  yes → genuine   no → rejected
+
+2. Is it the right server?
+   the address I called (kubernetes.default.svc) must be in the "Valid for" list
+
+3. Is it the OWNER of the certificate?
+   both sides exchange fresh random values for this connection
+   the server signs them with its PRIVATE key
+   the client checks with the PUBLIC key inside the certificate
+```
+
+- **No stored copy to compare with**: the proof travels inside the certificate (the
+  signature), and the CA public key is enough to check it.
+- A **hash** (SHA-256) = fingerprint: same content → same fingerprint; one character
+  changed → a completely different one.
+- Step 3 exists because the certificate is public: a stolen **copy** passes step 1 but
+  fails step 3 (no private key). The random values change every time, so an old
+  signature can't be replayed.
+- Only after these checks does the client send its token.
+
+**Analogy:** the certificate is an ID card. The stamp (CA signature) proves the card is
+real; comparing the photo with the face (private key) proves it's yours.
+
+(that means, the CA proves that the certificate is legite, approved by the admin, in the cluster, but the real authentication comes with the singature check inside that certificate with the public key inside it)
+
+### Why the attack fails
+
+| Attempt                                     | Result                                                                       |
+| ------------------------------------------- | ---------------------------------------------------------------------------- |
+| Copy a real certificate                     | Fails at step 3: no private key                                              |
+| Put **my** public key in a real certificate | Fails at step 1: content changed → signature no longer matches               |
+| Make my own certificate, signed by me       | Fails at step 1: my signature isn't the CA's                                 |
+| Get the CA to sign my key                   | **Works**, but that's not an attack: it's how a legitimate identity is given |
+
+So the only real attacks: **steal `ca.key`**, **get a CSR approved**, or **steal an
+existing certificate + its private key** (a leaked kubeconfig).
+
+### mTLS: both sides prove who they are
+
+```text
+kubectl / kubelet                         API server
+     │  ◄── server certificate ──────────────  │  client checks it with the CA public key
+     │  ─── client certificate ─────────────►  │  API server checks it with the CA public key
+     │      (CN = username, O = groups)        │  + each side signs the fresh random values
+     │                                         │    with its own private key
+```
+
+- `kubectl` (me, `kubernetes-admin`) and the kubelets use **mTLS**.
+- A pod uses **one-way TLS**: it checks the server, then sends its **token** in the request.
+
+### Adding a user (the legitimate way, in the CKA too)
+
+```text
+User (on their PC)                 Admin                        Cluster CA
+   │ 1. creates their key pair
+   │    (private key stays on the PC)
+   │ 2. CSR: "I'm rayane,
+   │    here is my public key"
+   │ ──────── CSR ─────────────────► │
+   │                                 │ 3. kubectl certificate approve
+   │                                 │ ───────────────────────────► │ 4. signs with ca.key
+   │ ◄──────────────── signed certificate ──────────────────────────│
+   │ 5. authenticated as rayane, but NO rights until a RoleBinding
+```
+
+The security is in **step 3**: who is allowed to approve. That right is guarded by RBAC,
+and giving it out is a privilege escalation.
+
+### ServiceAccount tokens (for pods)
+
+A token is a **JWT**: `header.payload.signature`.
+
+- **Created** by the API server, when the **kubelet** asks for it as it starts the pod.
+- **Signed** with the API server's ServiceAccount private key (`sa.key`, not the CA).
+- **Checked** by the API server with the matching public key.
+- Valid about **1 hour**, renewed by the kubelet, **bound to the pod** (pod deleted → token
+  invalid). The Calico CNI token that expired (P13, P14) was one of these.
+- The payload is only base64: **anyone can read it**. The signature prevents changes, it
+  doesn't hide anything.
+- It's a **bearer** token: whoever has it _is_ that identity. So a pod that never calls
+  the API server should have **no token** (`automountServiceAccountToken: false`).
+
+### Summary
+
+|                            | Used by                           | Signed by                      | Revocable                       |
+| -------------------------- | --------------------------------- | ------------------------------ | ------------------------------- |
+| API server certificate     | The API server, to prove itself   | Cluster CA                     | n/a                             |
+| Client certificate         | Humans (kubeconfig), kubelets     | Cluster CA                     | **No**, valid until it expires  |
+| ServiceAccount token (JWT) | Pods, programs                    | API server's SA key (`sa.key`) | Yes (expires, bound to the pod) |
+| OIDC token                 | Humans in companies (Keycloak...) | Identity provider              | Yes (short-lived)               |
+
+### What to protect on the control plane
+
+| Target                    | Why                                                          |
+| ------------------------- | ------------------------------------------------------------ |
+| `ca.key`                  | Signs any certificate → admin identity that can't be revoked |
+| `sa.key`                  | Signs any token → impersonate any ServiceAccount             |
+| etcd                      | Holds every Secret, often unencrypted                        |
+| Admin kubeconfigs         | Certificate + private key: a ready-to-use identity           |
+| The right to approve CSRs | Makes the CA sign without touching `ca.key`                  |
+
+On EKS/GKE/AKS, the provider hides the control plane: I never see `ca.key` or etcd. On
+kind, `docker exec cka-control-plane` reaches these files, so access to Docker on my PC =
+cluster admin.
+
+### Commands to see it on my cluster
+
+```powershell
+# Read the API server certificate: name, issuer, validity, valid names
+docker exec cka-control-plane openssl x509 -in /etc/kubernetes/pki/apiserver.crt -noout -subject -issuer -dates -ext subjectAltName
+
+# Do the client's check: is it signed by my CA?  → OK
+docker exec cka-control-plane openssl verify -CAfile /etc/kubernetes/pki/ca.crt /etc/kubernetes/pki/apiserver.crt
+
+# The attack: a self-signed "kubernetes-admin" certificate → refused
+docker exec cka-control-plane sh -c "openssl req -x509 -newkey rsa:2048 -nodes -keyout /tmp/fake.key -out /tmp/fake.crt -subj /CN=kubernetes-admin -days 1 2>/dev/null; openssl verify -CAfile /etc/kubernetes/pki/ca.crt /tmp/fake.crt; rm /tmp/fake.key /tmp/fake.crt"
+
+# Read a token's payload (no key needed)
+$t = kubectl create token default -n devsecops --duration=10m
+$p = $t.Split('.')[1].Replace('-','+').Replace('_','/'); $p += '=' * ((4 - $p.Length % 4) % 4)
+[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($p)) | ConvertFrom-Json | ConvertTo-Json -Depth 5
+Remove-Variable t, p
+```
+
+### Lesson from the Calico check
+
+`kubectl auth can-i` said the `default` ServiceAccount could create Calico policies
+(binding `calico-tiered-policy-passthrough`, given to all authenticated users). The real
+action was refused by Calico's own API server (`user cannot get tier`).
+**`can-i` shows what RBAC allows, not what will really succeed: test the real action
+with `--dry-run=server`.**
+
+---
+
+## 18. Hardening: namespace, ServiceAccounts, Pod Security and NetworkPolicies
+
+Goal: if someone takes over a pod, limit what they can reach.
+
+### Step 1: a dedicated namespace (`devsecops`)
+
+| What                           | What I learned                                                                                                                                                                                                  |
+| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `default`                      | just the fallback namespace (anything without a namespace lands there), can't be deleted → leave it empty                                                                                                       |
+| Is a namespace security?       | no: pods in different namespaces still talk to each other (tested with `wget` to `frontend-service.devsecops.svc.cluster.local`). It's where security rules attach: RBAC, Pod Security, NetworkPolicies, quotas |
+| Moving a pod                   | impossible, the namespace is part of the object's identity → recreate everything in the new one                                                                                                                 |
+| ConfigMap / Secret             | only read from the pod's own namespace → my backend stayed in `CreateContainerConfigError` until I created them in `devsecops`                                                                                  |
+| New PostgreSQL                 | new empty volume → new password (rotation of the leaked one)                                                                                                                                                    |
+| 2 Ingresses with the same rule | Traefik picks one, no way to know which → one Ingress per path/host                                                                                                                                             |
+
+### Step 2: one ServiceAccount per app, no token
+
+(created 3 serviceaccounts, then added serviceAccountName on the manifest of each object: front, back, post)
+
+- ServiceAccount = the identity of a **program** (nothing to do with the `Service` object).
+- Every pod runs as one (`default` if none is set), and gets its token mounted at
+  `/var/run/secrets/kubernetes.io/serviceaccount/token`.
+- `default` has no rights, but the token is still an identity: an attacker who reads it is
+  authenticated and can probe the API server.
+- My 3 apps never call the API server → each gets its own ServiceAccount with
+  `automountServiceAccountToken: false`, set with `serviceAccountName` in the pod spec.
+
+**No identity → nothing to steal.** Proof: `ls` on the token folder → `No such file or directory`.
+
+My mistake: `serviceAccountName` indented inside the container →
+`unknown field "spec.template.spec.containers[0].serviceAccountName"`. It belongs to the pod
+(same level as `containers:`).
+
+### Step 3: Pod Security Admission (PSA)
+
+|       | securityContext                                   | PSA                                                                |
+| ----- | ------------------------------------------------- | ------------------------------------------------------------------ |
+| What  | what the pod declares about itself (user, rights) | checks that declaration before creating the pod                    |
+| Where | in each manifest                                  | a label on the namespace                                           |
+| Why   |                                                   | the securityContext is optional, nothing forces anyone to write it |
+
+Admission = the 3rd check of every request: authentication → authorization (RBAC) →
+**admission** → saved.
+
+| Level        | Meaning                                                       |
+| ------------ | ------------------------------------------------------------- |
+| `privileged` | no rule                                                       |
+| `baseline`   | blocks the obvious dangers (privileged pods, host network...) |
+| `restricted` | strict: non-root, no escalation, no capabilities, seccomp     |
+
+| Mode      | Meaning                                |
+| --------- | -------------------------------------- |
+| `enforce` | refuses the pod                        |
+| `warn`    | warning in kubectl, the pod is created |
+| `audit`   | written in the audit log               |
+
+- Only checks pods **at creation**, running pods are never touched.
+- A Deployment is accepted, its pods get refused → look at the events / ReplicaSet.
+- Test: namespace with `enforce: restricted` + `kubectl run test --image=nginx` → `Forbidden`.
+- PSA checks **the YAML, not the runtime**: my backend already had a seccomp filter on kind,
+  PSA still wanted it written (so it works on any cluster).
+
+Safe order: `enforce: baseline` + `warn: restricted` → fix the manifests → `enforce: restricted`.
+
+```yaml
+# namespace.yaml
+metadata:
+  name: devsecops
+  labels:
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/warn: restricted
+```
+
+### What `restricted` asks for
+
+| Field                                 | Meaning                                                                                                                                                                                                    |
+| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `runAsNonRoot: true`                  | refuses to run as root. ⚠️ `privileged: false` ≠ not root, it only means no full access to the node                                                                                                        |
+| `allowPrivilegeEscalation: false`     | a process can't gain more rights than its parent (no sudo, no setuid)                                                                                                                                      |
+| `capabilities.drop: ["ALL"]`          | capabilities = pieces of root's power (chown, ports < 1024, raw network...) → remove them all                                                                                                              |
+| `seccompProfile.type: RuntimeDefault` | seccomp = "secure computing mode": filters the syscalls a process can make to the kernel. Pods share the node's kernel, so this blocks the dangerous ones (`mount`, `reboot`...). Without it: `Unconfined` |
+
+### Backend ✅ (first pod at `restricted`)
+
+Already had non-root (10001), read-only filesystem, no escalation. Added `seccompProfile:
+RuntimeDefault` + `capabilities.drop: ALL`.
+
+Proof: `grep -E "Seccomp:|CapEff|CapBnd" /proc/1/status`
+
+| Line      | Value              | Meaning                                                  |
+| --------- | ------------------ | -------------------------------------------------------- |
+| `Seccomp` | `2`                | filter active (`0` = none)                               |
+| `CapEff`  | `0000000000000000` | no capability in use                                     |
+| `CapBnd`  | `0000000000000000` | no capability it could ever get (emptied by `drop: ALL`) |
+
+### PostgreSQL: start directly as 999
+
+|                      |                                                                                                                                                                              |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Official image       | starts as root → `chown` the data folder → switches to the `postgres` user (UID 999)                                                                                         |
+| Problem              | `runAsNonRoot` blocks the root phase                                                                                                                                         |
+| Solution             | start directly as 999 (`runAsUser: 999`)                                                                                                                                     |
+| Why not the backend? | the **PVC**: files on a volume belong to whoever created them. Mine were created by PostgreSQL on first init → already 999 (`pgdata` = `drwx------ 999`, only 999 can enter) |
+
+### fsGroup
+
+- A new cloud disk is usually mounted owned by root → a process running as 999 can't write.
+- The root phase used to fix that with `chown`. Without root, `fsGroup: 999` does it. The kubelet:
+  1. gives the **volume** to group 999, with write access,
+  2. adds group 999 to the **process**.
+- On kind it's ignored (the volume is a folder on the node), but it works because my data
+  already belongs to 999. I keep it for real disks (EKS, GKE, AKS).
+
+|            | `runAsUser` | `fsGroup`                           |
+| ---------- | ----------- | ----------------------------------- |
+| Applies to | the process | the volumes                         |
+| Answers    | who am I?   | which group can write to the disks? |
+
+### The two levels of securityContext
+
+| Field                                                                | Pod level | Container level     |
+| -------------------------------------------------------------------- | --------- | ------------------- |
+| `runAsUser`, `runAsGroup`, `runAsNonRoot`, `seccompProfile`          | ✅        | ✅ (container wins) |
+| `fsGroup`                                                            | ✅ only   | ❌                  |
+| `allowPrivilegeEscalation`, `capabilities`, `readOnlyRootFilesystem` | ❌        | ✅ only             |
+
+```yaml
+spec: # pod template
+  securityContext: # pod level: all containers + volumes
+    runAsNonRoot: true
+    runAsUser: 999
+    runAsGroup: 999
+    fsGroup: 999
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: postgres
+      securityContext: # container level
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+```
+
+### Frontend: non-root nginx on port 8080
+
+| | |
+|---|---|
+| Problem | official nginx starts as **root** to open port 80: ports < 1024 need the `NET_BIND_SERVICE` capability, and `drop: ALL` removes it |
+| Solution | base image `nginxinc/nginx-unprivileged` (user 101), `listen 8080;` in `nginx.conf` |
+| Where the base image is set | the `FROM` line of the **Dockerfile**. Kubernetes only knows **my** image (`frontend:0.3.1`) |
+
+Everything that mentions the port had to follow:
+
+| File | Change |
+|---|---|
+| `Dockerfile` | `FROM nginxinc/nginx-unprivileged:1.27-alpine`, `EXPOSE 8080`, `HEALTHCHECK` → `localhost:8080` |
+| `nginx.conf` | `listen 8080;` ← the line that really makes nginx listen |
+| Deployment | `containerPort: 8080`, both probes on 8080, securityContext (`runAsUser: 101`...) |
+| Service | `targetPort: 8080`, **`port: 80` kept** → the Ingress didn't change |
+| NetworkPolicy | `port: 8080` (it filters the **pod's** port) |
+
+Path of a request: Traefik → Service `:80` → `targetPort 8080` → nginx `listen 8080`.
+
+`EXPOSE` and `containerPort` open nothing: they're documentation. nginx listens because of
+`nginx.conf`.
+
+My mistake: I built `0.3.0` **without** `--build-arg VITE_API_URL=/api`, so the JS called
+`http://localhost:8000/api` → `net::ERR_CONNECTION_REFUSED` in the browser. Vite bakes the URL
+in at **build time**. Fixed with `0.3.1`. Safer: `ARG VITE_API_URL=/api` as the Dockerfile default.
+
+| Browser error | Meaning |
+|---|---|
+| `blocked by CORS policy` | the server answered, but refused to share it with the page |
+| `net::ERR_CONNECTION_REFUSED` | **nothing** listens on that address/port |
+
+Test pods must follow the rules too: in `enforce: restricted`, a plain `busybox` is refused, so
+my `netpol-test` pod has its own securityContext (user `65534` = `nobody`, `sleep 3600`).
+
+### Step 4: NetworkPolicies, default-deny ingress and egress
+
+#### Ingress vs egress: the schema
+
+An arrow **entering** a block = **ingress** of that block. An arrow **leaving** a block =
+**egress** of that block. So every arrow is the egress of one block AND the ingress of another.
+
+```text
+  ns traefik                         ns devsecops
+ ┌───────────┐                      ┌────────────┐
+ │           │────── :8080 ────────►│  frontend  │   (no arrow out)
+ │  Traefik  │                      └────────────┘
+ │   pods    │                      ┌────────────┐                ┌────────────┐
+ │           │────── :8000 ────────►│  backend   │──── :5432 ────►│  postgres  │   (no arrow out)
+ └───────────┘                      └────────────┘                └────────────┘
+                                          │
+                                          │ :53 UDP + TCP
+                                          ▼
+                                    ns kube-system
+                                    ┌────────────┐
+                                    │  CoreDNS   │
+                                    └────────────┘
+
+  ✗ netpol-test / any new pod: no arrow in, no arrow out
+  ✗ Internet: no arrow out of any pod
+```
+
+One example of each, on the backend block:
+
+```yaml
+# INGRESS: the arrow ENTERING the backend (Traefik → backend :8000)
+# backend-network-policy.yaml
+spec:
+  podSelector:                  # the block: the backend pods (the ones PROTECTED)
+    matchLabels:
+      app: backend-deployment
+  policyTypes: [Ingress]
+  ingress:
+    - from:                     # where the arrow comes FROM
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: traefik
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
+      ports:
+        - protocol: TCP
+          port: 8000            # the backend's OWN port (where the arrow arrives)
+```
+
+```yaml
+# EGRESS: the arrow LEAVING the backend (backend → postgres :5432)
+# backend-egress-postgres.yaml
+spec:
+  podSelector:                  # the block: the backend pods (the ones LIMITED)
+    matchLabels:
+      app: backend-deployment
+  policyTypes: [Egress]
+  egress:
+    - to:                       # where the arrow goes TO
+        - podSelector:
+            matchLabels:
+              app: postgres
+      ports:
+        - protocol: TCP
+          port: 5432            # the DESTINATION's port (postgres)
+```
+
+Same skeleton, three words change: `Ingress`/`Egress`, `ingress: - from:`/`egress: - to:`, and
+what `port` means (my own port / the destination's port).
+
+- **Only the side that starts a connection needs egress.** Replies go back automatically
+  (Calico remembers the connection), no rule needed.
+- One connection (backend → postgres) has **two doors**: the backend's egress + postgres's
+  ingress. Both must be open. Replies postgres → backend: no rule.
+- Ingress stops attackers from moving sideways. Egress stops them from **calling home**
+  (downloading tools, reverse shell) and **sending data out**.
+
+Who starts connections in my app:
+
+| Pod | Starts connections to | Egress needed |
+|---|---|---|
+| Frontend | nobody (static; the `/api` calls come from the **browser**, through Traefik) | nothing |
+| Backend | CoreDNS, then PostgreSQL | DNS 53 + PostgreSQL 5432 |
+| PostgreSQL | nobody (only answers) | nothing |
+
+#### Default-deny
+
+```yaml
+spec:
+  podSelector: {}     # {} = ALL pods in the namespace, future ones too
+  policyTypes:
+    - Ingress         # (or Egress) and no rules → allows nothing
+```
+
+- Without it: a pod with no policy is **open to everyone** (`netpol-test`, any new pod).
+- **Policies add up** (union of everything allowed). No order, no "deny" rule overriding an
+  "allow". So default-deny + my allow policies = only my allowed flows.
+- One file per direction: `default-deny-ingress.yaml`, `default-deny-egress.yaml`.
+
+#### DNS: the trap of default-deny egress
+
+To connect to `postgres-service`, the backend first asks **CoreDNS** for its IP. With
+default-deny egress, that DNS request is blocked too → the backend can't even find postgres.
+
+Finding the labels to write the rule:
+
+```powershell
+kubectl get pods -n kube-system -l k8s-app=kube-dns --show-labels   # pods: k8s-app=kube-dns
+kubectl get svc -n kube-system kube-dns                             # 10.96.0.10, 53/UDP + 53/TCP
+kubectl get namespace kube-system --show-labels                     # kubernetes.io/metadata.name=kube-system
+```
+
+`kubernetes.io/metadata.name=<name>` is added **automatically** to every namespace: that's
+what a `namespaceSelector` uses.
+
+```yaml
+# backend-egress-dns.yaml
+spec:
+  podSelector:
+    matchLabels:
+      app: backend-deployment
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:          # in kube-system...
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:                # ...AND the CoreDNS pods (no "-": same item = AND)
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP               # normal DNS questions
+          port: 53
+        - protocol: TCP               # big answers
+          port: 53
+```
+
+```yaml
+# backend-egress-postgres.yaml
+  egress:
+    - to:
+        - podSelector:                # podSelector alone = same namespace (devsecops)
+            matchLabels:
+              app: postgres           # the POD label, not the StatefulSet's
+      ports:
+        - protocol: TCP
+          port: 5432
+```
+
+#### Each arrow of the schema and the policies that open it
+
+| Arrow | Egress side (leaves) | Ingress side (enters) |
+|---|---|---|
+| Traefik → frontend :8080 | Traefik: no policy in `traefik`, open | `frontend-network-policy` |
+| Traefik → backend :8000 | Traefik: open | `backend-network-policy` |
+| backend → postgres :5432 | `backend-egress-postgres` | `postgres-network-policy` |
+| backend → CoreDNS :53 | `backend-egress-dns` | CoreDNS: no policy in `kube-system`, open |
+
+- Inside `devsecops`, both doors are closed by default, so an arrow needs **two** policies
+  (backend → postgres).
+- An arrow that crosses into another namespace only needs the policy on the `devsecops` side,
+  because `traefik` and `kube-system` have no policies.
+- Replies travel back on the same arrow: no arrow drawn, no rule needed.
+
+#### My 7 policies in `devsecops`
+
+| Policy | Type | Allows |
+|---|---|---|
+| `default-deny-ingress` | Ingress | nothing |
+| `default-deny-egress` | Egress | nothing |
+| `frontend-network-policy` | Ingress | Traefik → frontend :8080 |
+| `backend-network-policy` | Ingress | Traefik → backend :8000 |
+| `postgres-network-policy` | Ingress | backend → postgres :5432 |
+| `backend-egress-dns` | Egress | backend → CoreDNS :53 |
+| `backend-egress-postgres` | Egress | backend → postgres :5432 |
+
+#### Testing
+
+| Test | Expected |
+|---|---|
+| `curl.exe http://localhost/` and `/api/movies/` | `200` (`/api/movies/` = Traefik → backend → DNS → postgres in one request) |
+| `netpol-test`: `nc -zv -w 2 postgres-service 5432` | `bad address` (no DNS) |
+| `netpol-test`: `nc -zv -w 2 10.96.0.1 443` (API server) | timeout |
+| `netpol-test`: `wget -T 3 http://example.com` | `bad address` |
+| backend → `1.1.1.1:443` (Python socket) | timeout: only DNS + postgres allowed |
+
+- A NetworkPolicy block = the request **hangs** → timeout or `504`/`503`. A `404` with a Django
+  page means the network works (I got one from a stray `` ` `` in the URL: `/api/movies/%60/`).
+- The backend's health check does `Movie.objects.count()`: with postgres blocked it hangs → liveness
+  fails → `CrashLoopBackOff`.
+
+#### My mistakes
+
+| Mistake | Symptom | Lesson |
+|---|---|---|
+| Copied `default-deny-ingress.yaml`, kept `name: default-deny-ingress` | `apply` **overwrote** the ingress policy (generation 2, type `[Egress]`) | the name is the object's identity. Dry run says `created` for new, `configured` for existing → `configured` on a new file = wrong name |
+| Edited the name in VS Code without saving | file on disk still `backend-egress-dns` | kubectl reads the file **on disk**: `Ctrl+S` first |
+| `-podSelector:` (no space) | `cannot unmarshal object into ... of type []v1.NetworkPolicyPeer` | `- ` (dash + space) starts a list item; `[]` in the error = it expected a list |
+| `app: postgres-deployment` | (would select no pod, no error) | policies match **pod** labels: `Pod Template: Labels` in `kubectl describe`, not `Labels:` |
+| `CrashLoopBackOff` right after fixing the policy | the pod didn't retry | back-off delay (up to 5 min): `kubectl rollout restart` retries now |
+| Comment "this is the backend pod port" on `port: 53` | | in egress, `ports` = the destination's port |
+
+Pod vs object labels in my app:
+
+| App | Object label | Pod label (for policies) |
+|---|---|---|
+| PostgreSQL | `app=postgres-deployment` | `app=postgres` |
+| Frontend | `app=frontend-deployment` | `app=frontend` |
+| Backend | `app=backend-deployment` | `app=backend-deployment` |
+
+#### NetworkPolicy vs RBAC
+
+| | NetworkPolicy | RBAC |
+|---|---|---|
+| Controls | network traffic between pods (IP, port) | requests to the API server (`get`, `list`, `delete`...) |
+| Applies to | **pods** (labels) | **identities** (users, groups, ServiceAccounts) |
+| Enforced by | the CNI (Calico) | the API server |
+| My tests | `nc` from `netpol-test` | `kubectl auth can-i --as=...` |
+
+A pod gets RBAC rights only through its ServiceAccount. Both are needed: RBAC doesn't stop
+data going to the Internet; NetworkPolicies don't stop a token from reading Secrets.
