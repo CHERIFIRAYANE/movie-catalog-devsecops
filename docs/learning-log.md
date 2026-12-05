@@ -23,6 +23,7 @@ frontend, Django REST backend, PostgreSQL) on Kubernetes, by hand.
 16. [Installation guides: kind, Calico, Traefik](#16-installation-guides-kind-calico-traefik)
 17. [Authentication: certificates, the CA and tokens](#17-authentication-certificates-the-ca-and-tokens)
 18. [Hardening: namespace, ServiceAccounts, Pod Security and NetworkPolicies](#18-hardening-namespace-serviceaccounts-pod-security-and-networkpolicies)
+19. [Secrets management with OpenBao](#19-secrets-management-with-openbao)
 
 ---
 
@@ -2546,3 +2547,759 @@ Pod vs object labels in my app:
 
 A pod gets RBAC rights only through its ServiceAccount. Both are needed: RBAC doesn't stop
 data going to the Internet; NetworkPolicies don't stop a token from reading Secrets.
+
+## 19. Secrets management with OpenBao
+
+Goal: take the backend's `SECRET_KEY` out of the Kubernetes Secret and serve it from a secrets
+manager, so that only the backend's identity can read it, and every read is recorded.
+
+### Why: what was wrong with my Kubernetes Secrets
+
+| Problem                          | Detail                                                                                                                     |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| Secrets are not encrypted        | I checked etcd: the value starts with `k8s`, not `k8s:enc` → plain text on disk and in every etcd backup. base64 is not encryption |
+| Anyone with `get secrets` reads it | RBAC on the namespace is the only protection                                                                             |
+| It sits in the pod's env         | `env` inside the container shows it                                                                                        |
+| No trace                         | nothing records who read it                                                                                                |
+
+`SECRET_KEY` = the **signing key** of my backend: Django signs the JWT logins (`SIMPLE_JWT SIGNING_KEY`), sessions, CSRF and
+password-reset links with it. It's not an API key. If it leaks, someone can forge a login for any user. If it changes, every
+user is logged out.
+
+**OpenBao** = the open-source fork of HashiCorp Vault (Vault moved to the BSL license). Same concepts, the CLI is `bao`
+instead of `vault`. The injector annotations still start with `vault.hashicorp.com/` because the chart reuses HashiCorp's
+injector (`hashicorp/vault-k8s`).
+
+### 19.0 The questions I asked, and how I understood the answers
+
+| # | My question | What I understood |
+| - | ----------- | ----------------- |
+| 1 | Is `SECRET_KEY` an API key? What was it in my old version? | No: it's the **signing key** of the backend (JWT logins, sessions, CSRF, reset links). The old version had a hardcoded fallback in `settings.py`, probably in the public school repo's history. So I moved it to `backend-secret` and rebuilt the backend (`0.2.0`) |
+| 2 | Sealed: does it mean the passwords are just encrypted in the vault? | Yes: everything on disk is encrypted. Sealed = OpenBao has the data but not the key in memory. Unseal = give it back the key (2 of 3 pieces). A restart wipes the memory → sealed again |
+| 3 | What's KV? Is it the registry of the secrets? Are secrets stored in token format? | KV = Key/Value, the engine (the storage) where I put `key=value` pairs. Secrets are **not** tokens: the token is my identity toward OpenBao, the secret is the value I protect. Token first, then the secret |
+| 4 | So the token is only for authentication? | It proves who I am **and** carries the policies and the TTL. Later the backend proves its identity to OpenBao to read the secret stored in KV |
+| 5 | Does every pod with a ServiceAccount get a JWT? | By default yes: the kubelet asks the API server for one and mounts it in `/var/run/secrets/kubernetes.io/serviceaccount/`. Mine are off (`automountServiceAccountToken: false`) |
+| 6 | Does OpenBao use another token to authenticate the backend? | No: it receives the **backend's** JWT. It checks it with the API server (TokenReview) using **its own** JWT, then gives back **its own** token (token 3) with policies and TTL. That was the only step I missed |
+| 7 | The tests: why create a token by hand? Is it assigned automatically once the backend is authenticated? | Yes, in real use OpenBao creates it at login. By hand = to test the policy before automating: it's exactly the token the backend will get |
+| 8 | What does `-mount=` stand for? Are engines mounted at different paths? | It says **which engine** to use. Every engine is mounted at a path I choose; dev mode mounted KV at `secret/`. Policies have no `-mount`: they live at `sys/policies/acl/` |
+| 9 | The 4th test: what did it try, and why was it refused? | With a read-only token, it tried to write a new policy giving read on `*` = privilege escalation. Writing a policy is a write to `sys/policies/acl/evil`, which isn't in my policy → 403 |
+| 10 | What's the next real step to manage the signing key? | Kubernetes auth → network → JWT in the pod → deliver it (Agent injector) → Django reads a file → delete `backend-secret` → out of dev mode |
+| 11 | My backend SA has no Role/RoleBinding and no JWT: is that a problem? | No RBAC needed: the backend never calls the API server, OpenBao does. The OpenBao "role" is a different thing from a Kubernetes Role. A JWT is needed, but limited: projected, audience `openbao` |
+| 12 | Where did we specify the API server's address? Do I define `$KUBERNETES_SERVICE_HOST`? | In `auth/kubernetes/config`. The variable is injected automatically into every pod (`10.96.0.1`) |
+| 13 | What does `audience=openbao` mean? | A field written **inside** the JWT by the API server: who the token is for. Without `aud: openbao`, OpenBao refuses even a valid signed JWT |
+| 14 | How do we test the whole thing? | JWT (aud `openbao`) → login with role `backend` → token 3 saved in `$t` → read the secret ✅. Frontend SA → refused by the role. No audience → refused, even with the right SA and a valid signature |
+| 15 | What does `$t = kubectl exec ... -field=token ...` do exactly? | Same login, but `-field=token` keeps only the OpenBao token and `$t =` stores it instead of printing it, to reuse it in the next command |
+| 16 | Is the next step an egress policy to OpenBao? | Yes, I wrote it myself: namespace `openbao` + pod labels `name=openbao` + `component=server` (not `instance`, which would include the injector) + port 8200 |
+| 17 | What's a projected volume? Is the token generated automatically? | A folder whose files the **kubelet** builds from sources (SA token, configMap...). Yes: it requests the JWT, writes it as `token`, renews it before it expires |
+| 18 | Don't we also have to store OpenBao's temporary token? | Yes, that's the Agent's job: it keeps token 3 in memory, renews it, logs in again. Django never sees a token, only a file |
+| 19 | Is the injector an agent from OpenBao, or a separate thing? | Separate: the injector is a Deployment (admission webhook) that **adds** the Agent containers at pod creation; the Agent runs inside my pod and does the login and the reads |
+| 20 | `agent-service-account-token-volume-name`: how does the Agent know the full path? | It's just the volume name: the injector reuses the path where that volume is mounted in my `backend` container (`/var/run/secrets/openbao`) and adds `token`. Proof: `VAULT_CONFIG` decodes to `token_path: /var/run/secrets/openbao/token`. Removing the mount from `backend` would break it |
+| 21 | The template line: did we extract the value of the secret key? | Yes: from OpenBao's whole answer, only the value of `SECRET_KEY` goes into the file |
+| 22 | Why does moving seccomp to the pod level change anything? Why only seccomp in the error? | Pod level = default for every container of that pod, including the injected Agents. PSA lists all violations at once: only seccomp was missing, the injector already set the rest |
+| 23 | Why not put every securityContext field at pod level? | Those fields don't exist there: `capabilities`, `readOnlyRootFilesystem`... depend on each image, so they're container-only |
+| 24 | How did you find the exact ReplicaSet with the problem? | `DESIRED 1, CURRENT 0`, youngest AGE. Then its events showed PSA refusing the Agent containers |
+| 25 | Where is the secret stored once retrieved? | `/vault/secrets/secret-key`, in the `vault-secrets` volume: `emptyDir` in **RAM** (tmpfs), shared by the 3 containers |
+| 26 | How do we make sure the backend really uses the file? | Env has only `SECRET_KEY_FILE`; Django's key == the file (`True`, 64); missing or empty file → Django refuses to start |
+| 27 | What does standalone mean? | One OpenBao server with real storage on a PVC. HA = 3+ servers copying the data with Raft |
+| 28 | What happened to my cluster? Why is my CPU spiking? | Docker Desktop's engine got stuck (16 days up, sleep cycles). Nothing we ran was looping: the load was the WSL VM |
+| 29 | Am I missing a point (backend stuck after the restart)? | OpenBao was never initialized → sealed → the Agent got 503. The clue was in `logs -c vault-agent-init` |
+| 30 | I don't have a password manager | Lab: init output straight into a file outside every repo. Production: keys split between people, or auto-unseal |
+| 31 | Who mounted the audit path, who created the PVC? | `auditStorage.enabled` → Helm adds a `volumeClaimTemplate` + mount `/openbao/audit` → the StatefulSet controller creates the PVC → local-path creates the PV |
+| 32 | Was the audit log automatic before? Doesn't the config file call the API? | Never automatic. Before: an API call with a token. Now: a block in the server's config, read from disk at startup, no HTTP request, no token. To change it you need rights on the deployment, not just a token |
+| 33 | The script: the last part checks if the secret exists, otherwise takes it from the Kubernetes Secret? | Yes, and it never overwrites (a different key would log everyone out). It only works while `backend-secret` exists → backup before deleting it |
+
+
+### 19.1 The big picture
+
+```text
+                         ┌──────────────────────────── OpenBao ───────────────────────────┐
+  who are you?           │  auth methods      auth/kubernetes/   (also token/, AWS, OIDC) │
+  what can you do?       │  policies          backend-read → read secret/data/devsecops/backend
+  what is stored?        │  secrets engines   secret/  (KV v2)   (later: database/, pki/) │
+  who did what?          │  audit devices     file → /openbao/audit/audit.log             │
+                         │  seal              data encrypted on disk, key only in RAM      │
+                         └─────────────────────────────────────────────────────────────────┘
+```
+
+| Concept            | What I understood                                                                                       |
+| ------------------ | ------------------------------------------------------------------------------------------------------- |
+| path-based         | **everything is a path**: secrets (`secret/data/...`), auth (`auth/kubernetes/...`), policies (`sys/policies/acl/...`) |
+| secrets engine     | a module that stores or creates secrets, **mounted at a path** I choose. KV = Key/Value, the most used one |
+| auth method        | how a user or a service proves who it is, through a third party (Kubernetes, AWS, OIDC...). Mounted under `auth/` |
+| token              | given by OpenBao **after** a successful login: identity + policies + TTL. Sent with every request       |
+| policy             | list of `path → allowed actions`. **Not listed = denied**                                               |
+| audit device       | records every request (who, what, when). **Off by default**                                             |
+
+My own summary: OpenBao is a path-based secrets manager. It has many engines I can enable (KV is the famous one). It
+authenticates users and services through third-party systems like Kubernetes or AWS, then gives a temporary token with
+permissions and a TTL to read or manage the secrets, and it keeps an audit trail for traceability.
+
+### 19.2 Sealed / unsealed, dev mode vs normal mode
+
+**Everything OpenBao writes to disk is encrypted.** Sealed = OpenBao has the encrypted data but **not the key** in memory,
+so it can't read or answer anything.
+
+| State        | What it has                          | What it can do                         |
+| ------------ | ------------------------------------ | -------------------------------------- |
+| **Sealed**   | encrypted data on disk, no key in RAM | nothing, only "I'm sealed" (HTTP 503) |
+| **Unsealed** | the key loaded in RAM                 | reads and writes (if my token allows it) |
+
+The key lives **only in memory** → every restart = sealed again. At init, the key is split into **unseal keys** (Shamir):
+for example 3 pieces, any 2 can unseal. No single person can open it alone, and losing 1 piece is not a disaster.
+
+```text
+restart → Sealed: true → bao operator unseal (key 1) → progress 1/2 → (key 2) → Sealed: false
+```
+
+Two separate layers:
+
+| Layer          | Question it answers                                                      |
+| -------------- | ------------------------------------------------------------------------ |
+| seal           | can OpenBao read its own data at all?                                    |
+| token + policy | once unsealed, **which** secrets can **this** caller read?               |
+
+| | Dev mode | Normal mode (standalone) |
+| --- | --- | --- |
+| Storage | **RAM**: a restart erases everything | **disk** (PVC, `pebbledb`), encrypted |
+| At start | already initialized and unsealed | not initialized → `bao operator init` once, then unseal after every restart |
+| Root token | `root`, known in advance | random, given once at init |
+| Audit | none | declared in the server config |
+| Use | learning only | real use |
+
+### 19.3 Install (Helm, namespace `openbao`)
+
+Before installing, I rendered the chart with `helm template` → the server container had no `capabilities.drop: ["ALL"]`
+→ PSA `restricted` would refuse it. **Habit: `helm template` before `helm install` on any chart I don't know.**
+
+```yaml
+# k8s/openbao/namespace.yaml: same PSA labels as devsecops
+metadata:
+  name: openbao
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/warn: restricted
+```
+
+```yaml
+# k8s/openbao/values-dev.yaml (first version)
+injector:
+  enabled: false          # added later (19.7)
+server:
+  dev:
+    enabled: true
+  statefulSet:            # the key is server.statefulSet.securityContext, not server.securityContext
+    securityContext:
+      container:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]   # the line the chart forgot
+```
+
+```powershell
+kubectl apply -f k8s/openbao/namespace.yaml
+helm repo add openbao https://openbao.github.io/openbao-helm
+helm repo update
+helm template openbao openbao/openbao -n openbao -f k8s/openbao/values-dev.yaml | Select-String "drop" -Context 0,1
+helm install openbao openbao/openbao -n openbao -f k8s/openbao/values-dev.yaml
+kubectl exec -n openbao openbao-0 -- bao status
+```
+
+`drop` appeared twice in the render: the server StatefulSet and the chart's test pod (`helm test`), which reuses the same
+securityContext.
+
+| Object created         | Meaning                                                                                |
+| ---------------------- | -------------------------------------------------------------------------------------- |
+| StatefulSet `openbao`  | the server, pod `openbao-0`                                                            |
+| Service `openbao`      | **8200 = the API** (CLI, Agents), 8201 = between servers (HA only)                      |
+| `openbao-internal`     | headless Service, like my `postgres-service`                                           |
+| SA `openbao` + ClusterRoleBinding to `system:auth-delegator` | lets OpenBao ask the API server "is this JWT valid?" (19.6) |
+
+### 19.4 KV: storing secrets by hand
+
+| Word           | Meaning                                       | In my setup                      |
+| -------------- | --------------------------------------------- | -------------------------------- |
+| secrets engine | module mounted at a path                       | `kv` (version 2)                 |
+| mount path     | where it's mounted                             | `secret/`                        |
+| secret name    | the folders after it, I choose them            | `devsecops/backend`              |
+| KV v2          | keeps old versions, adds `data/` and `metadata/` to the real path | `secret/data/devsecops/backend` |
+
+```sh
+bao kv put -mount=secret demo/app username=demo password=not-a-real-one   # version 1
+bao kv get -mount=secret demo/app
+bao kv get -field=password -mount=secret demo/app      # one value only
+bao kv put -mount=secret demo/app username=demo password=changed           # version 2
+bao kv get -version=1 -mount=secret demo/app            # old version still there
+bao kv metadata get -mount=secret demo/app              # history, never the values
+```
+
+| Real API path              | Contains                        |
+| -------------------------- | ------------------------------- |
+| `secret/data/demo/app`     | the values                      |
+| `secret/metadata/demo/app` | versions, dates (no values)     |
+
+- `-mount=secret` separates **where the engine is** from **the secret's name**. The old style `secret/demo/app` is
+  deprecated for KV v2 because it hides the `data/`.
+- `kv delete` = soft delete (`undelete` possible). `kv destroy` = erased for good.
+- Several engines can be mounted at different paths: `bao secrets enable -path=team-a kv-v2` (= one path per tenant, the
+  base of multi-tenancy). `secrets disable` deletes the data inside too.
+- Dev mode demo: `kubectl delete pod openbao-0` → `No value found at secret/data/demo/app`.
+
+### 19.5 Policies: least privilege, tested
+
+```hcl
+path "secret/data/devsecops/backend" {
+  capabilities = ["read"]
+}
+```
+
+| Capability            | Allows                                      |
+| --------------------- | ------------------------------------------- |
+| `read`                | read                                        |
+| `create` / `update`   | write new / change                          |
+| `delete`, `list`      | delete / see the names (not the values)     |
+| `deny`                | explicit refusal, beats everything          |
+
+```sh
+bao policy write backend-read - <<EOF
+path "secret/data/devsecops/backend" { capabilities = ["read"] }
+EOF
+T=$(bao token create -policy=backend-read -ttl=15m -field=token)   # stored in T, not printed
+BAO_TOKEN=$T bao token lookup | grep -E "policies|ttl"             # [backend-read default], 15m
+```
+
+I created the token **by hand only to test the policy**: in real use, OpenBao creates it automatically at login (19.6). This
+test token = exactly the token the backend gets later.
+
+| Test (with token T)                              | Result | Why                                            |
+| ------------------------------------------------ | ------ | ---------------------------------------------- |
+| read `devsecops/backend`                         | ✅     | listed with `read`                             |
+| read `devsecops/postgres`                        | 403    | not listed                                     |
+| write `devsecops/backend`                        | 403    | `read` only                                    |
+| write a policy `evil` with `path "*"` (`PUT sys/policies/acl/evil`) | 403 | **privilege escalation** blocked: writing a policy is a write to a path that isn't in my policy |
+
+- Every token also gets the `default` policy (small rights like looking up itself).
+- Every `bao` command is an **HTTP request**: `GET` = read, `PUT` = write. The error shows the real URL.
+
+### 19.6 Kubernetes auth: the backend proves who it is
+
+#### The 3 tokens
+
+| # | Token                           | Created by                             | Held by        | Used for                                         |
+| - | ------------------------------- | -------------------------------------- | -------------- | ------------------------------------------------ |
+| 1 | backend JWT (audience `openbao`) | API server, requested by the kubelet  | backend pod    | **proving** "I'm `devsecops/backend`" to OpenBao |
+| 2 | OpenBao's own JWT               | API server                             | `openbao-0`    | asking the API server "is token 1 valid?"        |
+| 3 | **OpenBao token**               | **OpenBao**, at login                  | the Agent      | **reading** the secret (policy `backend-read`, TTL 1h) |
+
+```text
+backend ── token 1 ──► OpenBao (auth/kubernetes/login, role=backend)
+                          │  "is token 1 valid, which SA?"   (TokenReview, sent WITH token 2)
+                          ▼
+                     API server ── "valid: devsecops/backend" ──► OpenBao
+                          role checks: SA name, namespace, audience
+OpenBao ── token 3 (backend-read, 1h) ──► backend
+backend ── token 3 ──► GET secret/data/devsecops/backend
+```
+
+The only step I first missed: OpenBao can't check the backend's JWT alone, so it asks the API server, and to be allowed to
+ask, it shows **its own** JWT (permission: `system:auth-delegator`). Everyone proves who they are, even OpenBao.
+
+#### Where the backend's JWT comes from
+
+| Setting on the pod                                  | Gets                                                      |
+| --------------------------------------------------- | --------------------------------------------------------- |
+| default                                             | a JWT for the **API server**, mounted automatically       |
+| `automountServiceAccountToken: false` (mine)        | nothing                                                   |
+| a **projected token** with `audience: openbao` (mine now) | a JWT that **only OpenBao accepts**, 10 min, renewed by the kubelet |
+
+The kubelet asks the API server for the JWT, writes it as a file, renews it at about 80% of its life, and it dies with the
+pod. Nobody handles it: no human, no Secret, nothing in Git or etcd.
+
+#### Audience = who the token is addressed to
+
+The `aud` field is **written inside the JWT by the API server** at creation (`kubectl create token ... --audience=openbao`).
+The receiver checks it: OpenBao refuses a JWT whose `aud` isn't `openbao`, even if it's valid and signed. The API server
+refuses a JWT whose `aud` is `openbao`. **One token, one destination**: a stolen token only works on OpenBao.
+
+I read it myself (only the middle part of the JWT, never the full token):
+
+```powershell
+$jwt = kubectl create token backend -n devsecops --audience=openbao --duration=10m
+$p = $jwt.Split('.')[1].Replace('-','+').Replace('_','/'); $p += '=' * ((4 - $p.Length % 4) % 4)
+[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($p))   # "aud":["openbao"], "sub":"system:serviceaccount:devsecops:backend"
+Remove-Variable jwt, p
+```
+
+#### The config and the role
+
+```sh
+bao auth enable kubernetes                                        # mounted at auth/kubernetes/
+bao write auth/kubernetes/config kubernetes_host="https://$KUBERNETES_SERVICE_HOST:443"
+bao write auth/kubernetes/role/backend \
+  bound_service_account_names=backend \
+  bound_service_account_namespaces=devsecops \
+  audience=openbao \
+  token_policies=backend-read \
+  token_ttl=1h token_max_ttl=4h
+```
+
+| Part                         | Meaning                                                                                          |
+| ---------------------------- | ------------------------------------------------------------------------------------------------ |
+| `kubernetes_host`            | **where** OpenBao sends the TokenReview: the API server's address                                |
+| `$KUBERNETES_SERVICE_HOST`   | injected automatically into **every** pod by Kubernetes (`10.96.0.1`, the `kubernetes` Service) |
+| no CA, no token in the config | OpenBao runs inside the cluster: it uses its own mounted `ca.crt` and token (token 2)           |
+| the role                     | **not** a Kubernetes RBAC Role: it's an OpenBao object. "this SA in this namespace, with this audience → this policy, this TTL" |
+
+| | Kubernetes Role (RBAC) | OpenBao role |
+| --- | --- | --- |
+| Lives in | the API server | OpenBao |
+| Says | this SA may `get`/`list` Kubernetes objects | this SA, at login, gets this policy |
+| Backend needs one? | **no**, it never calls the API server | **yes** |
+
+```powershell
+kubectl auth can-i create tokenreviews --as=system:serviceaccount:openbao:openbao     # yes
+kubectl auth can-i create tokenreviews --as=system:serviceaccount:devsecops:backend   # no, and that's fine
+```
+
+#### Tests from my PC (pretending to be the backend)
+
+```powershell
+$jwt = kubectl create token backend -n devsecops --audience=openbao --duration=10m
+$t = kubectl exec -n openbao openbao-0 -- bao write -field=token auth/kubernetes/login role=backend jwt=$jwt
+kubectl exec -n openbao openbao-0 -- env BAO_TOKEN=$t bao kv get -mount=secret devsecops/backend
+Remove-Variable jwt, t
+```
+
+`-field=token` keeps only token 3, and `$t = ...` catches it without printing it (printed tokens end up in history and
+screenshots). `env BAO_TOKEN=$t` = run that one command with that token.
+
+| Login test                          | Result                                                    | Proves                         |
+| ----------------------------------- | --------------------------------------------------------- | ------------------------------ |
+| `backend`, aud `openbao`            | token, `["backend-read" "default"]`, 1h; then `SECRET_KEY` read ✅ | role + TokenReview + audience OK |
+| `frontend`, aud `openbao`           | 403 `service account name not authorized`                 | valid JWT, wrong SA            |
+| `backend`, **no** audience          | 403 `invalid audience (aud) claim`                        | valid JWT, wrong addressee     |
+
+`token_meta_service_account_name: backend` in the answer: OpenBao **remembers who** got the token → traceability in the
+audit log.
+
+### 19.7 Delivering the secret to the pod (the Agent)
+
+#### a. The network: backend → OpenBao :8200
+
+My backend has default-deny egress, so first a NetworkPolicy (same pattern as DNS: other namespace + pods + port):
+
+```yaml
+# backend-egress-openbao.yaml
+spec:
+  podSelector:
+    matchLabels:
+      app: backend-deployment
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openbao
+          podSelector:                    # same item = AND
+            matchLabels:
+              app.kubernetes.io/name: openbao   # which app (instance = which Helm release)
+              component: server                 # only the server, not the injector
+      ports:
+        - protocol: TCP
+          port: 8200                      # OpenBao's port (in egress, ports = the destination's)
+```
+
+Test with Python from the backend: `:8200` → `OK`, `:8201` → `TimeoutError` (only the allowed port).
+
+#### b. The projected token volume
+
+```yaml
+      volumes:
+        - name: openbao-token
+          projected:            # the kubelet builds the content of this folder
+            sources:
+              - serviceAccountToken:
+                  audience: openbao
+                  expirationSeconds: 600   # 10 min, the minimum; renewed automatically
+                  path: token              # the FILE name (required)
+```
+
+| Volume type             | Content                       | Comes from        |
+| ----------------------- | ----------------------------- | ----------------- |
+| `emptyDir`              | empty folder                  | node disk or RAM  |
+| `persistentVolumeClaim` | my data, kept                 | a disk (PV)       |
+| `configMap` / `secret`  | keys as files                 | the API server    |
+| `projected`             | files built by the **kubelet** (SA token, configMap, downwardAPI) | the kubelet |
+
+Folder = `mountPath` (in `volumeMounts`), file = `path`. Proof the backend logged in **by itself** with the kubelet's JWT
+(Python in the pod: login → `['backend-read', 'default'] 3600 s` → `secret keys: ['SECRET_KEY']`).
+
+#### c. Injector vs Agent
+
+|              | Injector                                       | Agent                                                    |
+| ------------ | ---------------------------------------------- | -------------------------------------------------------- |
+| What         | a **Deployment** in `openbao`                   | the `openbao` binary in agent mode                        |
+| Where        | its own pod                                    | **inside my backend pod** (init container + sidecar)     |
+| Job          | **adds** the Agent containers to pods that ask | logs in, keeps token 3, reads the secret, writes a file   |
+| When         | once, at pod **creation**                      | the whole life of the pod                                 |
+
+The injector is a **mutating admission webhook**: it plugs into the admission step (same step as PSA) and **changes** the
+pod before it's saved. Pod Security then checks the **final** pod, Agents included.
+
+```text
+apply Deployment → ReplicaSet creates a pod → API server: authentication → RBAC → admission
+                                                              ├── injector webhook: annotation inject=true? → adds vault-agent-init + vault-agent
+                                                              └── Pod Security: checks the FINAL pod
+```
+
+#### d. The annotations (on the **pod template**, not the Deployment object)
+
+```yaml
+  template:
+    metadata:
+      annotations:
+        vault.hashicorp.com/agent-inject: "true"
+        vault.hashicorp.com/role: "backend"
+        vault.hashicorp.com/agent-service-account-token-volume-name: "openbao-token"
+        vault.hashicorp.com/agent-inject-secret-secret-key: "secret/data/devsecops/backend"
+        vault.hashicorp.com/agent-inject-template-secret-key: |
+          {{- with secret "secret/data/devsecops/backend" -}}{{ .Data.data.SECRET_KEY }}{{- end -}}
+```
+
+| Annotation                                   | Meaning                                                                                   |
+| -------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `agent-inject`                               | "add the Agent to this pod"                                                               |
+| `role`                                       | the OpenBao role to log in with                                                           |
+| `agent-service-account-token-volume-name`    | just the **volume name**: the injector finds where that volume is mounted in my `backend` container, mounts it **at the same path** in the Agents, and sets the Agent's `token_path` to `/var/run/secrets/openbao/token`. So the mount in `backend` is required |
+| `agent-inject-secret-<file>`                 | which secret (real API path with `data/`) → written to `/vault/secrets/<file>`             |
+| `agent-inject-template-<file>`               | what goes **in** the file: here I **extract only the value** of `SECRET_KEY`. `{{-`/`-}}` remove spaces and newlines. Same structure as `s['data']['data']` in Python |
+
+Without the template, the file would hold the whole answer (`data: map[SECRET_KEY:...]`).
+
+#### e. The PSA problem: pod-level seccomp
+
+The new pod was refused (the app stayed up: the rolling update kept the old pod):
+
+```text
+violates PodSecurity "restricted:latest": seccompProfile (pod or containers "vault-agent-init", "vault-agent"
+must set securityContext.seccompProfile.type to "RuntimeDefault" or "Localhost")
+```
+
+- The containers' names prove the **injection worked**; PSA refused the result.
+- PSA lists **every** violation in one message: only seccomp → the injector already sets non-root, no escalation and
+  `drop ALL` on its Agents (`AGENT_INJECT_SET_SECURITY_CONTEXT`), but not seccomp.
+- My seccomp was on the **container** `backend` only.
+
+Fix: a **pod-level** `securityContext` (same level as `serviceAccountName`), inherited by every container of **this pod**
+(not other pods). A container-level value wins over the pod-level one.
+
+```yaml
+    spec:
+      serviceAccountName: backend
+      securityContext:          # pod level: inherited by backend AND the injected Agents
+        seccompProfile:
+          type: RuntimeDefault
+```
+
+| Field | Pod level | Container level |
+| --- | --- | --- |
+| `runAsUser`, `runAsGroup`, `runAsNonRoot`, `seccompProfile` | ✅ | ✅ |
+| `fsGroup`, `supplementalGroups`, `sysctls` (shared things: volumes, network) | ✅ only | ❌ |
+| `capabilities`, `allowPrivilegeEscalation`, `privileged`, `readOnlyRootFilesystem` (depend on each image) | ❌ | ✅ only |
+
+Not a choice: those fields **don't exist** at the other level (`kubectl explain pod.spec.securityContext` vs
+`pod.spec.containers.securityContext`). Rule: `runAsNonRoot` + `seccompProfile` at pod level by default; `drop ALL`,
+no escalation, read-only root FS on **every** container.
+
+#### f. Where the secret ends up
+
+| | |
+| --- | --- |
+| volume | `vault-secrets`, added by the injector: `emptyDir` with `medium: Memory` |
+| in the container | `tmpfs on /vault/secrets` = **RAM**, never on the node's disk |
+| mounted in | all 3 containers |
+| writer / reader | the Agents / Django |
+
+```text
+backend pod
+├── volume openbao-token (projected JWT)     → read by the Agents
+├── volume vault-secrets (emptyDir in RAM)   → written by the Agents, read by backend
+├── vault-agent-init  → login, writes /vault/secrets/secret-key BEFORE Django starts
+├── backend           → reads the file
+└── vault-agent       → renews token 3 ("renewed auth token" in its logs), re-renders the file if the secret changes
+```
+
+### 19.8 Django reads the file (`backend:0.3.0`)
+
+`_FILE` convention (same as the official `postgres` image's `POSTGRES_PASSWORD_FILE`): if `SECRET_KEY_FILE` is set, read
+the value from that file, otherwise the old env. The app doesn't know OpenBao exists: it reads a file.
+
+```python
+def required_env(name):
+    file_path = os.getenv(f'{name}_FILE')
+    if file_path:
+        with open(file_path, encoding='utf-8') as secret_file:
+            value = secret_file.read().strip()
+    else:
+        value = os.getenv(name, '').strip()
+    if not value or value == 'change-me':
+        raise ImproperlyConfigured(f'{name} must be set to a real value')
+    return value
+```
+
+Changed in the **new repo** (the old folder still has the hardcoded fallback key), built as `backend:0.3.0`, `kind load`.
+In the Deployment, the `secretKeyRef` to `backend-secret` became:
+
+```yaml
+            - name: SECRET_KEY_FILE
+              value: /vault/secrets/secret-key
+```
+
+`DATABASE_PASSWORD_FILE` works too, for free (same function).
+
+| Proof                                                           | Result                                     |
+| --------------------------------------------------------------- | ------------------------------------------ |
+| `env \| grep '^SECRET_KEY' \| cut -d= -f1` (names only)         | only `SECRET_KEY_FILE`                     |
+| Django's `settings.SECRET_KEY == file content` (prints True/False) | `True`, length 64                       |
+| SHA-256 of Django's key vs `backend-secret`                     | identical → existing logins stay valid     |
+| `env SECRET_KEY_FILE=/nope` → `django.setup()`                  | `FileNotFoundError`: no file, no start     |
+| `SECRET_KEY_FILE=/dev/null` (empty)                             | `ImproperlyConfigured`: fail closed        |
+
+**The BOM trap:** I first copied the real key into OpenBao through a **PowerShell pipe**. The app answered `200`, but the
+hash check said **different**: 69 bytes instead of 64. PowerShell adds an invisible **BOM** (3 bytes) and a line ending (2)
+when it pipes text into a program. `strip()` removes the line ending, not the BOM. Fixed by piping with **Bash**
+(`base64 -d | kubectl exec -i ... SECRET_KEY=-`). **A 200 doesn't prove the secret is right: compare a hash.**
+
+### 19.9 Out of dev mode: standalone, init, unseal, audit
+
+The Docker Desktop crash (below) restarted OpenBao → dev mode forgot everything → the Agent got `403` → the backend stayed
+at `Init:0/1`. It refused to start without its key (fail closed), but that's why dev mode can't hold a real secret.
+
+| Chart mode   | Servers | Storage                         | Use                          |
+| ------------ | ------- | ------------------------------- | ---------------------------- |
+| `dev`        | 1       | RAM                             | learning                     |
+| `standalone` | 1       | disk (PVC)                      | labs, small setups ← **mine** |
+| `ha`         | 3+      | each its own disk, copied with **Raft** (port 8201) | production: one server can fail |
+
+```yaml
+# k8s/openbao/values.yaml
+injector:
+  enabled: true
+server:
+  dev:
+    enabled: false
+  standalone:
+    enabled: true
+    config: |                       # the server's own config file, read at startup
+      ui = true
+      listener "tcp" {
+        tls_disable = 1             # HTTP: TLS to add for production
+        address = "[::]:8200"
+        cluster_address = "[::]:8201"
+      }
+      storage "pebbledb" {
+        path = "/openbao/data/pebbledb"
+      }
+      audit "file" "file" {         # declared here: since 2.3.2, creating it through the API is refused
+        description = "audit log on the audit PVC"
+        options {
+          file_path = "/openbao/audit/audit.log"
+        }
+      }
+  dataStorage:
+    enabled: true
+    size: 1Gi
+  auditStorage:
+    enabled: true
+    size: 1Gi
+  statefulSet:
+    securityContext:
+      container:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+```
+
+#### Who creates the PVCs
+
+```text
+values.yaml (dataStorage / auditStorage enabled)
+   → Helm: StatefulSet with volumeClaimTemplates "data" + "audit", mounted at /openbao/data and /openbao/audit (chart defaults)
+      → StatefulSet controller: PVCs data-openbao-0 and audit-openbao-0
+         → local-path provisioner (StorageClass standard): a PV = a folder on the node → Bound
+```
+
+Same mechanism as my PostgreSQL StatefulSet. A StatefulSet can't get new `volumeClaimTemplates` → `helm uninstall` then
+`helm install` (not upgrade).
+
+#### Init (once in OpenBao's life) and unseal
+
+```powershell
+New-Item -ItemType Directory -Force "$HOME\Desktop\openbao-lab" | Out-Null
+kubectl exec -n openbao openbao-0 -- bao operator init -key-shares=3 -key-threshold=2 -format=json > "$HOME\Desktop\openbao-lab\init.json"
+(Get-Content "$HOME\Desktop\openbao-lab\init.json" -Raw | ConvertFrom-Json).unseal_keys_b64.Count   # 3, without showing them
+
+$k = Get-Content "$HOME\Desktop\openbao-lab\init.json" -Raw | ConvertFrom-Json
+kubectl exec -n openbao openbao-0 -- bao operator unseal $k.unseal_keys_b64[0]   # progress 1/2
+kubectl exec -n openbao openbao-0 -- bao operator unseal $k.unseal_keys_b64[1]   # Sealed false
+Remove-Variable k
+```
+
+- The init output goes **straight into a file**, outside every repo (`Desktop\openbao-lab`, not synced by OneDrive). Never
+  pasted, never in a screenshot.
+- Keys passed as **arguments**, not through a pipe (BOM).
+- Sealed → `openbao-0` is `0/1`: its readiness probe only passes once unsealed. `bao status` exits with code 2 when sealed.
+- After unseal, `bao secrets list` without a token → **403**: no token = no rights. The script sends the token with each
+  command; there's no session.
+
+#### Audit: declarative, not API
+
+My first script did `bao audit enable file ...` → `400 cannot enable audit device via API; use declarative, config-based
+audit device management instead`.
+
+| | API (`bao audit enable`) | Config file (`audit "file"` block) |
+| --- | --- | --- |
+| How it reaches OpenBao | HTTP request to 8200 | file read by the server **at startup**, no request |
+| Needs | a token with rights on `sys/audit` | control of the **deployment** (Helm values, ConfigMap, Kubernetes RBAC) |
+| Risk | a stolen powerful token could create a fake "audit device" that writes files on the server (CVE-2025-54997, Vault CVE-2025-6000) | much smaller attack surface |
+
+Path of the block: `values.yaml` → `helm upgrade` → ConfigMap `openbao-config` → mounted in the pod → `bao server -config`.
+The audit was never on by default; the chart only gives the **disk** (PVC). Bonus: declared = versioned in Git = reviewed.
+
+My mistake: `config:` indented under `dev:` → `server.dev.config`, ignored. Checked with
+`helm template ... | Select-String 'audit "file"'` → 0 lines, then 1 line once moved under `standalone:`.
+
+**Helm 4 conflict:** `helm upgrade` → `conflict with "vault-k8s" ... clientConfig.caBundle`. Helm 4 uses **server-side
+apply**, which records which program owns each field. The injector writes its own CA into the webhook's `caBundle` after
+starting, so it owns that field. Fix: `--force-conflicts`, then restart the injector so it writes its CA back (check:
+`caBundle` length > 0). Production: let cert-manager provide the injector's certificate. The StatefulSet is `OnDelete`:
+after an upgrade, `kubectl delete pod openbao-0` (→ sealed → unseal).
+
+#### Config as code: `k8s/openbao/configure.sh`
+
+Rebuilds everything after init + unseal, and can be run again safely:
+
+| Step | Does |
+| ---- | ---- |
+| 1 | **checks** the audit device exists (declared in the config) |
+| 2 | enables KV v2 at `secret/` (dev mode did it for me, normal mode doesn't) |
+| 3 | writes the `backend-read` policy |
+| 4 | enables `auth/kubernetes`, config `kubernetes_host=https://kubernetes.default.svc:443` (the script runs on my PC, so no `$KUBERNETES_SERVICE_HOST`) |
+| 5 | writes the `backend` role |
+| 6 | **only if OpenBao doesn't have it**: copies `SECRET_KEY` from `backend-secret` (Bash pipe, never printed). Never overwrites: a different value would log everyone out |
+
+- `set -euo pipefail`: stop at the first error (it stopped the script at the audit error, so nothing was half done).
+- `bao() { kubectl exec -i ... env BAO_TOKEN="$BAO_TOKEN" bao "$@"; }`: each `bao` line runs **inside** the pod with the token.
+- `list=$(...)` then `grep -q ... <<<"$list" || create`: "create only if missing". Not `cmd | grep -q` with pipefail
+  (grep stops early → SIGPIPE → false failure).
+- My mistake: a **comment between two lines joined by `\`** → `syntax error near unexpected token '|'`. Check with `bash -n`.
+- Step 6 is a **migration bridge**: once `backend-secret` is deleted, OpenBao needs a **snapshot backup**, or the key is
+  gone everywhere. In the repo version (`configure.sh`), a fresh install with no `backend-secret` **generates** a random
+  key inside the OpenBao pod instead (`head -c 48 /dev/urandom | base64`), so the key never exists outside OpenBao.
+
+```powershell
+$env:BAO_TOKEN = (Get-Content "$HOME\Desktop\openbao-lab\init.json" -Raw | ConvertFrom-Json).root_token
+& "C:\Program Files\Git\bin\bash.exe" k8s/openbao/configure.sh     # from the project root (relative path!)
+Remove-Item Env:BAO_TOKEN
+```
+
+#### After every restart: `k8s/openbao/unseal.ps1`
+
+```powershell
+powershell -ExecutionPolicy Bypass -File k8s\openbao\unseal.ps1
+```
+
+Waits for the API server and `openbao-0`, does nothing if already unsealed, gives keys until `sealed: false` (prints only
+the progress), waits for Ready, restarts the backend if it has 0 ready pods.
+
+| After a PC / Docker restart |
+| --- |
+| 1. Docker Desktop: **Engine running** |
+| 2. `unseal.ps1` |
+| 3. If pods can't be created/deleted: Calico fix (`rollout restart daemonset/calico-node -n calico-system`) |
+
+### 19.10 The whole chain
+
+```text
+ ns devsecops: backend pod                                     ns openbao
+┌─────────────────────────────────────────────┐             ┌─────────────────────────────────────┐
+│ kubelet → JWT (aud openbao, 10 min)          │             │ openbao-0 (standalone, unsealed)     │
+│   → volume openbao-token                     │             │  auth/kubernetes/role/backend        │
+│ vault-agent-init ── login (JWT) ─────────────┼── :8200 ──► │  policy backend-read                 │
+│                 ◄── token 3 (1h) ────────────┼──────────── │  secret/data/devsecops/backend       │
+│                 ── read (token 3) ───────────┼──────────► │  audit → /openbao/audit/audit.log    │
+│   → writes /vault/secrets/secret-key (RAM)   │             │  data  → /openbao/data (encrypted)   │
+│ backend (Django) → SECRET_KEY_FILE           │             └──────────────┬──────────────────────┘
+│ vault-agent → renews token 3                 │                            │ TokenReview (token 2)
+└─────────────────────────────────────────────┘                            ▼
+   allowed by: NetworkPolicy backend-egress-openbao :8200          API server: "valid, devsecops/backend"
+   created by: injector webhook (annotations) + PSA restricted (pod-level seccomp)
+```
+
+| Before                                              | Now                                                        |
+| --------------------------------------------------- | ---------------------------------------------------------- |
+| `SECRET_KEY` unencrypted in etcd                    | in OpenBao, encrypted on disk                              |
+| anyone with `get secrets` RBAC reads it             | only SA `devsecops/backend` (JWT aud `openbao`, role, policy) |
+| in the pod's env                                    | in a file **in RAM**                                       |
+| no trace                                            | every request in the audit log                             |
+| typed by hand                                       | `configure.sh` rebuilds it in one run                      |
+
+### 19.11 Debugging path I learned
+
+```text
+pod missing?            → describe deployment: Conditions (ReplicaFailure FailedCreate) + NewReplicaSet
+                          → describe rs <name> → Events   (or: get events --field-selector reason=FailedCreate)
+                          → get rs -l app=...: DESIRED ≠ CURRENT, youngest AGE = the broken one
+pod stuck at Init:0/1?  → kubectl logs <pod> -c vault-agent-init   (503 = sealed, 403 = role/policy missing)
+pod Running but broken? → kubectl logs <pod> -c backend
+file vs cluster?        → kubectl diff -f file.yaml   (Windows: $env:KUBECTL_EXTERNAL_DIFF = "C:\Program Files\Git\usr\bin\diff.exe")
+```
+
+- A Deployment **dry run** doesn't run the injector or check the final pod: the injector acts on **Pods**, created later by
+  the ReplicaSet.
+- The 10 old ReplicaSets with `0 0 0` = rollback history (`revisionHistoryLimit: 10`).
+
+### 19.12 My mistakes
+
+| Mistake | Symptom | Lesson |
+| --- | --- | --- |
+| `bao kv metadate` | the `kv` help page | typo; the help taught me `-mount=` |
+| `bao list secrets` | 403 | it's `bao secrets list` (noun first), and with a token |
+| `sources:` swallowed by a comment on the `projected:` line | (would be refused) | a comment ends the line: everything after `#` is gone |
+| `path: token` removed | `Required value` | `path` = the file name, required |
+| comment `port: 8200 # backend port` | | in egress, `ports` = the destination's port (again) |
+| VS Code saved the old file over the changes | file `0.2.0`, cluster `0.3.0` | a file open in the editor overwrites outside changes on save → `kubectl diff` |
+| PowerShell pipe for the key | 69 bytes, wrong key, still 200 | BOM: pipe secrets with Bash, verify with a hash |
+| `config:` under `dev:` | no audit in the ConfigMap | check the render before upgrading |
+| comment inside a `\` command | `syntax error near '|'` | `bash -n` before running |
+| ran the script from my home folder | `No such file or directory` | relative paths start from where I am |
+| `values.yaml` content saved into `values-dev.yaml` | no `values.yaml` | check the file name before saving |
+
+**Docker Desktop crash:** `TLS handshake timeout` from kubectl, `500 Internal Server Error` from `docker ps`. Docker Desktop
+had been up 16 days with sleep cycles; its engine got stuck and the WSL VM (`VmmemWSL` in Task Manager) used the CPU.
+Fix: restart Docker Desktop (or quit + `wsl --shutdown`). My cluster was fine, PostgreSQL kept its data; only OpenBao in dev
+mode lost everything.
+
+### 19.13 Lab vs production
+
+| | My lab | Production |
+| --- | --- | --- |
+| Unseal keys | 3 shares / 2, one file on one PC | split between different people (5/3), or PGP-encrypted per person (`-pgp-keys`) |
+| Unsealing | by hand, `unseal.ps1` | **auto-unseal**: cloud KMS (AWS KMS, Azure Key Vault, GCP KMS) or HSM |
+| Root token | kept in the file | used for the first setup, then **revoked**; regenerated with the unseal keys in an emergency |
+| Servers | standalone (1) | HA with Raft (3+) |
+| TLS | `tls_disable = 1` | TLS on the listener |
+| Injector certificate | self-made, Helm `--force-conflicts` | cert-manager |
+| Backup | to do | scheduled snapshots, stored outside the cluster |
+| Delivery choice | Agent injector: secret never in etcd, app reads a file | also common: External Secrets Operator (creates a Kubernetes Secret → back in etcd, so etcd encryption needed) or the app calls OpenBao itself (`hvac`) |
+
+### 19.14 What's left
+
+| Next | Why |
+| --- | --- |
+| NetworkPolicies in `openbao` (default-deny, allow backend Agents :8200 and the API server → injector) | `openbao` is open to every pod today |
+| Snapshot backup, then delete `backend-secret` | OpenBao must be the only source, without risk of losing the key |
+| PostgreSQL password from OpenBao (`DATABASE_PASSWORD_FILE`), then dynamic DB credentials | remove the last Kubernetes Secret |
+| Remove the `openbao-token` mount from the `backend` container | only the Agents need the JWT (least privilege) |
+| Transfer to the repo, README, tag `v0.2.0` | close v0.2 |
+
+---

@@ -15,6 +15,21 @@ Browser ── http://localhost ──► kind node :30080 ──► Traefik (In
                                                      └── /    ──► frontend-service :80  ──► React (nginx :8080)
 ```
 
+The backend's signing key (`SECRET_KEY`) comes from **OpenBao**, not from a Kubernetes Secret:
+
+```text
+ ns devsecops: backend pod                                     ns openbao
+┌─────────────────────────────────────────────┐             ┌─────────────────────────────────────┐
+│ kubelet → JWT (audience openbao, 10 min)     │             │ OpenBao (standalone, PVC, audit log) │
+│ vault-agent-init ── login with the JWT ──────┼── :8200 ──► │  role backend → policy backend-read  │
+│                 ◄── OpenBao token (1h) ──────┼──────────── │                                      │
+│                 ── read the secret ──────────┼──────────► │  secret/data/devsecops/backend       │
+│   → /vault/secrets/secret-key (in memory)    │             └──────────────┬──────────────────────┘
+│ backend (Django): SECRET_KEY_FILE            │                            │ TokenReview
+│ vault-agent: renews the token                │                            ▼
+└─────────────────────────────────────────────┘                  API server: "valid, devsecops/backend"
+```
+
 Everything runs in the `devsecops` namespace. Allowed network flows (everything else is denied, in both directions):
 
 ```text
@@ -25,9 +40,11 @@ Everything runs in the `devsecops` namespace. Allowed network flows (everything 
  │   pods    │                      ┌────────────┐                ┌────────────┐
  │           │────── :8000 ────────►│  backend   │──── :5432 ────►│  postgres  │   (no egress)
  └───────────┘                      └────────────┘                └────────────┘
-                                          │ :53 UDP + TCP
-                                          ▼
-                                    ns kube-system: CoreDNS
+                                       │      │ :53 UDP + TCP
+                              :8200    │      ▼
+                                       │    ns kube-system: CoreDNS
+                                       ▼
+                                 ns openbao: OpenBao server
 ```
 
 ## What is implemented
@@ -39,9 +56,17 @@ Everything runs in the `devsecops` namespace. Allowed network flows (everything 
 **Workloads**
 - Frontend and backend Deployments with liveness and readiness probes, plus CPU and memory requests and limits.
 - PostgreSQL as a StatefulSet with a persistent volume, configured through a ConfigMap and a Secret.
+- OpenBao (open-source fork of Vault) installed with Helm in its own namespace, in standalone mode with persistent storage and an audit log.
 
 **Security**
 - No secrets in Git: real Secrets are ignored, and only templates with placeholder values are committed.
+- **Secrets manager (OpenBao)** for the backend's signing key:
+  - stored encrypted on disk, never in etcd (Kubernetes Secrets are only base64-encoded there);
+  - the backend authenticates with its own ServiceAccount: a projected JWT whose audience is `openbao`, so the API server refuses it and OpenBao accepts it only for the `backend` role;
+  - the role gives a 1-hour token with a read-only policy on one path (least privilege, tested: other paths, writes and policy changes are refused);
+  - the OpenBao Agent, added by the injector, writes the key to an in-memory file; Django reads it through `SECRET_KEY_FILE` and never talks to OpenBao;
+  - every request is written to an audit log, declared in the server's config (OpenBao 2.3.2+ refuses to create audit devices through the API);
+  - the configuration is code (`k8s/openbao/configure.sh`), and can be replayed on a new OpenBao.
 - The backend refuses to start without a real `SECRET_KEY` and database password (fail closed), and the image is built without secrets.
 - Dedicated namespace `devsecops`, with Pod Security Admission set to `enforce: restricted`: any pod running as root, without a seccomp profile or with capabilities is refused.
 - Every container runs as non-root, with no privilege escalation, all Linux capabilities dropped and the `RuntimeDefault` seccomp profile:
@@ -49,7 +74,7 @@ Everything runs in the `devsecops` namespace. Allowed network flows (everything 
   - frontend: `nginx-unprivileged` (UID 101) listening on 8080 instead of 80;
   - PostgreSQL: starts directly as UID 999, with `fsGroup` for its volume.
 - One ServiceAccount per app, with `automountServiceAccountToken: false`: no pod gets an API token, since none of them calls the API server.
-- Default-deny NetworkPolicies for ingress **and** egress, plus one policy per allowed flow: Traefik → frontend/backend, backend → PostgreSQL, backend → CoreDNS. No pod can reach the Internet.
+- Default-deny NetworkPolicies for ingress **and** egress, plus one policy per allowed flow: Traefik → frontend/backend, backend → PostgreSQL, backend → CoreDNS, backend → OpenBao. No pod can reach the Internet.
 - RBAC: example Roles and a RoleBinding for a ServiceAccount, following least privilege.
 - Repository scanned with gitleaks before publishing.
 
@@ -66,6 +91,7 @@ k8s/
   network/        Ingress, default-deny and allow NetworkPolicies
   rbac/           ServiceAccounts, Roles and RoleBindings
   traefik/        Helm values for Traefik
+  openbao/        OpenBao namespace, Helm values, configure.sh (policies, auth, role) and unseal.ps1
   examples/       Secret templates with placeholder values (never apply them as they are)
   tests/          netpol-test: a restricted test pod to check what the NetworkPolicies block
 docs/
@@ -113,8 +139,8 @@ docker build -t frontend:0.3.1 frontend
 kind load docker-image frontend:0.3.1 --name cka
 
 # Backend: built without secrets, runs as UID 10001
-docker build -t backend:0.2.0 backend
-kind load docker-image backend:0.2.0 --name cka
+docker build -t backend:0.3.0 backend
+kind load docker-image backend:0.3.0 --name cka
 ```
 
 ### 4. Namespace and ServiceAccounts (`k8s/namespace.yaml`, `k8s/rbac/`)
@@ -126,28 +152,21 @@ kubectl apply -f k8s/rbac -n devsecops             # one ServiceAccount per app 
 
 Every following command uses `-n devsecops`.
 
-### 5. Secrets (never committed)
+### 5. Database password (never committed)
 
-The real Secrets are not in this repository. `k8s/examples/` only shows their shape with `change-me` values, and the backend refuses to start with `change-me`. **Generate your own values** and create the Secrets directly in the cluster:
+The real Secret is not in this repository. `k8s/examples/` only shows its shape with `change-me` values, and the backend refuses to start with `change-me`. **Generate your own value** and create the Secret directly in the cluster:
 
 ```powershell
-# Generate two random values (48 random bytes each, from a cryptographic generator)
+# A random value: 48 random bytes from a cryptographic generator
 $bytes = New-Object byte[] 48; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
 $dbPassword = [Convert]::ToBase64String($bytes)
-[Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
-$secretKey = [Convert]::ToBase64String($bytes)
-
-# One Secret per consumer: PostgreSQL and the backend each get only what they need
 kubectl create secret generic postgres-secret -n devsecops --from-literal=POSTGRES_PASSWORD=$dbPassword
-kubectl create secret generic backend-secret -n devsecops --from-literal=SECRET_KEY=$secretKey
-
-# Remove the values from the shell session
-Remove-Variable bytes, dbPassword, secretKey
+Remove-Variable bytes, dbPassword   # remove the value from the shell session
 ```
 
 Things to know:
 - `POSTGRES_PASSWORD` is only used when the database volume is created for the first time. To change it later, you also need `ALTER USER postgres PASSWORD '...'` inside PostgreSQL.
-- Creating Secrets from the command line keeps the values out of files, so they can't be committed by mistake. A secrets manager (Vault / OpenBao) is planned.
+- The database password is still a Kubernetes Secret: moving it to OpenBao is the next step (see the roadmap). The backend's key is created by OpenBao itself in step 7.
 
 ### 6. Database (folder `k8s/database/`)
 
@@ -156,19 +175,51 @@ kubectl apply -f k8s/database -n devsecops
 kubectl rollout status statefulset/postgres-deployment -n devsecops
 ```
 
-### 7. Application (folder `k8s/app/`)
+### 7. OpenBao (folder `k8s/openbao/`)
+
+```powershell
+kubectl apply -f k8s/openbao/namespace.yaml        # namespace openbao, Pod Security "restricted"
+helm repo add openbao https://openbao.github.io/openbao-helm
+helm repo update
+helm install openbao openbao/openbao -n openbao -f k8s/openbao/values.yaml
+kubectl get pods,pvc -n openbao                    # openbao-0 stays 0/1 until it's unsealed: that's expected
+```
+
+**Initialize, once in OpenBao's life.** The output holds the 3 unseal keys and the root token: it goes straight into a file **outside the repository**, never on screen.
+
+```powershell
+New-Item -ItemType Directory -Force "$HOME\Desktop\openbao-lab" | Out-Null
+kubectl exec -n openbao openbao-0 -- bao operator init -key-shares=3 -key-threshold=2 -format=json > "$HOME\Desktop\openbao-lab\init.json"
+```
+
+**Unseal** (2 of the 3 keys), then **configure** (KV engine, policy, Kubernetes auth, role, and a random `SECRET_KEY` generated inside OpenBao):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File k8s\openbao\unseal.ps1     # -InitFile <path> if init.json is elsewhere
+
+$env:BAO_TOKEN = (Get-Content "$HOME\Desktop\openbao-lab\init.json" -Raw | ConvertFrom-Json).root_token
+& "C:\Program Files\Git\bin\bash.exe" k8s/openbao/configure.sh
+Remove-Item Env:BAO_TOKEN
+```
+
+Things to know:
+- OpenBao starts **sealed** after every restart (PC, Docker Desktop, pod): run `unseal.ps1` again. It does nothing if OpenBao is already unsealed, and restarts the backend if it was waiting for its key.
+- The Helm 4 + injector combination: `helm upgrade` on this release fails with a conflict on the webhook's `caBundle` (the injector writes its own CA there). Use `--force-conflicts`, then `kubectl rollout restart deployment/openbao-agent-injector -n openbao`.
+- The StatefulSet uses `OnDelete`: after an upgrade, delete `openbao-0` yourself, then unseal.
+
+### 8. Application (folder `k8s/app/`)
 
 ```powershell
 kubectl apply -f k8s/app -n devsecops
-kubectl rollout status deployment/backend-deployment -n devsecops
+kubectl rollout status deployment/backend-deployment -n devsecops   # 2/2: backend + OpenBao Agent
 kubectl rollout status deployment/frontend-deployment -n devsecops
 
 # Create the tables, then import the movies
-kubectl exec -n devsecops deployment/backend-deployment -- python manage.py migrate
-kubectl exec -n devsecops deployment/backend-deployment -- python manage.py import_movies --csv /app/movies.csv
+kubectl exec -n devsecops deployment/backend-deployment -c backend -- python manage.py migrate
+kubectl exec -n devsecops deployment/backend-deployment -c backend -- python manage.py import_movies --csv /app/movies.csv
 ```
 
-### 8. Network (folder `k8s/network/`)
+### 9. Network (folder `k8s/network/`)
 
 ```powershell
 kubectl apply -f k8s/network -n devsecops   # Ingress + default-deny + allowed flows
@@ -176,9 +227,9 @@ kubectl apply -f k8s/network -n devsecops   # Ingress + default-deny + allowed f
 
 Open http://localhost: Traefik sends `/api` to the backend and everything else to the frontend.
 
-**Never run `kubectl apply -f k8s/examples`**: it would replace your real Secrets with `change-me`.
+**Never run `kubectl apply -f k8s/examples`**: it would replace your real Secret with `change-me`.
 
-### 9. Check what is blocked (optional)
+### 10. Check what is blocked (optional)
 
 ```powershell
 kubectl apply -f k8s/tests/netpol-test.yaml -n devsecops
@@ -188,6 +239,20 @@ kubectl run psa-test --image=nginx -n devsecops                              # F
 kubectl delete pod netpol-test -n devsecops
 ```
 
+## Lab vs production
+
+This is a single-person lab on a laptop. What I would do differently in production:
+
+| | This lab | Production |
+| --- | --- | --- |
+| Unseal keys | 3 shares, 2 needed, in one file outside the repo | shares split between different people, or encrypted per person (`-pgp-keys`) |
+| Unsealing | by hand after each restart (`unseal.ps1`) | auto-unseal with a cloud KMS or an HSM |
+| Root token | kept for re-running `configure.sh` | used for the first setup, then revoked |
+| OpenBao servers | 1 (standalone) | 3+ with Raft (HA) |
+| TLS | disabled on the OpenBao listener | TLS everywhere |
+| Injector certificate | self-generated (hence the Helm conflict) | cert-manager |
+| Backups | not yet | scheduled snapshots stored outside the cluster |
+
 ## Roadmap
 
 - [x] v0.0: app running on kind with Ingress, NetworkPolicies and basic RBAC; secrets removed from Git
@@ -196,7 +261,10 @@ kubectl delete pod netpol-test -n devsecops
   - [x] dedicated namespace, one ServiceAccount per app without API token
   - [x] Pod Security Admission `restricted`, every container non-root (including nginx on 8080)
   - [x] default-deny NetworkPolicies for ingress and egress, only the needed flows allowed
-  - [ ] secrets manager (Vault / OpenBao)
+  - [x] secrets manager: OpenBao, Kubernetes auth, Agent injector, audit log, configuration as code
+  - [ ] NetworkPolicies in the `openbao` namespace
+  - [ ] OpenBao snapshot backups
+  - [ ] database password from OpenBao, then dynamic database credentials
 - [ ] v0.3: CI with GitHub Actions (tests, build, manifest validation)
 - [ ] v0.4: supply chain security (gitleaks, Semgrep, Trivy, images on GHCR, SBOM, Cosign signatures)
 - [ ] v0.5: Helm chart and GitOps with Argo CD
