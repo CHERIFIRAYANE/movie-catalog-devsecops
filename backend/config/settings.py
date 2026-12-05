@@ -12,8 +12,17 @@ from django.core.exceptions import ImproperlyConfigured
 load_dotenv()
 
 def required_env(name):
-    """Return a required setting, or stop the app if it is missing."""
-    value = os.getenv(name, '').strip()
+    """Return a required setting, or stop the app if it is missing.
+
+    If NAME_FILE is set (for example SECRET_KEY_FILE), the value is read from
+    that file instead, such as a file written by the OpenBao Agent.
+    """
+    file_path = os.getenv(f'{name}_FILE')
+    if file_path:
+        with open(file_path, encoding='utf-8') as secret_file:
+            value = secret_file.read().strip()
+    else:
+        value = os.getenv(name, '').strip()
     if not value or value == 'change-me':
         raise ImproperlyConfigured(f'{name} must be set to a real value')
     return value
