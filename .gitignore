@@ -62,3 +62,8 @@ backend-secret.yaml
 /tmdb_5000_movies.csv
 
 
+
+# Secrets that must never be committed (safety net: they live outside the repo)
+init.json
+openbao-lab/
+*.sql

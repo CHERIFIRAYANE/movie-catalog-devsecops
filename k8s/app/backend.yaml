@@ -24,10 +24,21 @@ spec:
       creationTimestamp: null
       labels:
         app: backend-deployment
+      annotations: # read by the OpenBao Agent injector (on the pod template: the injector acts on pods)
+        vault.hashicorp.com/agent-inject: "true" # add the OpenBao Agent containers to this pod
+        vault.hashicorp.com/role: "backend" # the OpenBao role to log in with (auth/kubernetes/role/backend)
+        vault.hashicorp.com/agent-service-account-token-volume-name: "openbao-token" # the JWT the Agent logs in with (name of the volume below)
+        vault.hashicorp.com/agent-inject-secret-secret-key: "secret/data/devsecops/backend" # read this secret -> /vault/secrets/secret-key (the file name is secret-key, the content is the value of SECRET_KEY in the secret)
+        vault.hashicorp.com/agent-inject-template-secret-key:
+          | # file content: only the value of SECRET_KEY
+          {{- with secret "secret/data/devsecops/backend" -}}{{ .Data.data.SECRET_KEY }}{{- end -}}
     spec:
       serviceAccountName: backend
+      securityContext: # pod level: inherited by every container, including the injected Agents (Pod Security needs seccomp on them too)
+        seccompProfile:
+          type: RuntimeDefault
       containers:
-        - image: backend:0.2.0
+        - image: backend:0.3.0
           imagePullPolicy: IfNotPresent
           name: backend
 
@@ -65,11 +76,8 @@ spec:
                   name: postgres-secret
                   key: POSTGRES_PASSWORD
 
-            - name: SECRET_KEY # the name of the variable
-              valueFrom:
-                secretKeyRef:
-                  name: backend-secret
-                  key: SECRET_KEY
+            - name: SECRET_KEY_FILE # Django reads SECRET_KEY from this file, written in memory by the OpenBao Agent
+              value: /vault/secrets/secret-key
 
           securityContext:
             privileged: false #this means that the container cannot access host resources and cannot run as root
@@ -78,8 +86,6 @@ spec:
             runAsNonRoot: true # this is telling kubernetes to start the container only if it can verify that it is not running as root
             runAsUser: 10001 # this is telling kubernetes to start the container as a non-root user with the UID 10001, which is a security best practice
             runAsGroup: 10001 # this is telling kubernetes to start the container as a non-root group with the GID 10001, which is a security best practice
-            seccompProfile:
-              type: RuntimeDefault
             capabilities:
               drop:
                 - ALL
@@ -87,6 +93,10 @@ spec:
           volumeMounts: # readOnlyRootFilesystem is set to true, so we need to mount a volume to allow Gunicorn to write its temporary files (it uses /temp by default). This is a security best practice, as it prevents the container from writing to the root filesystem.
             - name: tmp
               mountPath: /tmp
+
+            - name: openbao-token
+              mountPath: /var/run/secrets/openbao
+              readOnly: true
 
           ports:
             - containerPort: 8000
@@ -126,9 +136,16 @@ spec:
           terminationMessagePath: /dev/termination-log
           terminationMessagePolicy: File
 
-      volumes: # first, create the volume called temp, then mount it to the container at /tmp
+      volumes: # first, create the volume called tmp, then mount it to the container at /tmp
         - name: tmp
           emptyDir: {} # provided a temporary directory for the pod to write the temp files, it disappears once the pod is deleted, which is a security best practice
+        - name: openbao-token
+          projected: # the kubelet asks the API server for a JWT of the backend SA, made only for OpenBao, and renews it before it expires
+            sources:
+              - serviceAccountToken:
+                  audience: openbao # OpenBao's role requires this audience; the API server refuses this token
+                  expirationSeconds: 600
+                  path: token # file name: the JWT is at /var/run/secrets/openbao/token (mountPath + path); the injector gives the Agents the same path
 
       dnsPolicy: ClusterFirst
       restartPolicy: Always

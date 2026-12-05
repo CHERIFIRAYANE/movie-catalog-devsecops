@@ -1,0 +1,38 @@
+# Helm values for the OpenBao chart (openbao/openbao 0.30.8, OpenBao 2.7.3)
+injector:
+  enabled: true # the Agent injector: adds the OpenBao Agent to pods annotated with vault.hashicorp.com/agent-inject
+server:
+  dev:
+    enabled: false # dev mode keeps everything in memory: a restart erases every secret
+  standalone:
+    enabled: true # one server with real storage (HA with Raft = several servers)
+    # The server's own config file, read at startup.
+    # The audit device is declared here: since OpenBao 2.3.2, creating it through the API is refused.
+    config: |
+      ui = true
+      listener "tcp" {
+        tls_disable = 1
+        address = "[::]:8200"
+        cluster_address = "[::]:8201"
+      }
+      storage "pebbledb" {
+        path = "/openbao/data/pebbledb"
+      }
+      audit "file" "file" {
+        description = "audit log on the audit PVC"
+        options {
+          file_path = "/openbao/audit/audit.log"
+        }
+      }
+  dataStorage:
+    enabled: true
+    size: 1Gi # PVC for the encrypted data (10Gi by default, too big for kind)
+  auditStorage:
+    enabled: true
+    size: 1Gi # PVC for the audit log
+  statefulSet:
+    securityContext:
+      container:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"] # missing from the chart's defaults, required by Pod Security "restricted"

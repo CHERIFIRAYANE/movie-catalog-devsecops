@@ -1,0 +1,22 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: backend-egress-openbao
+spec:
+  podSelector:
+    matchLabels:
+      app: backend-deployment # the backend pods (NetworkPolicies select pods, not Deployment objects)
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector: # in the openbao namespace...
+            matchLabels:
+              kubernetes.io/metadata.name: openbao
+          podSelector: # ...AND the OpenBao server pods only (not the injector)
+            matchLabels:
+              app.kubernetes.io/name: openbao
+              component: server
+      ports:
+        - protocol: TCP
+          port: 8200 # OpenBao's API port (in egress, ports = the destination's port)
