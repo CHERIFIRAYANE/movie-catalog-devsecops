@@ -5,7 +5,7 @@ metadata:
     app: postgres
   name: postgres-service
 spec:
-  clusterIP: None
+  clusterIP: None #headless service: the pods get their own IPs, and the service is only a DNS name for them (the service has no IP) (service has no VIP, the pods have their own IPs, and the service is only a DNS name for them)
   ports:
     - name: 5432-5432
       port: 5432
