@@ -140,7 +140,7 @@ export default function Login({ onLoginSuccess }) {
 
           {/* Register Link */}
           <p className="text-center text-slate-400 text-sm">
-            Don't have an account?{" "}
+            Don&apos;t have an account?{" "}
             <Link
               to="/register"
               className="text-blue-400 hover:text-blue-300 font-medium"

@@ -17,11 +17,12 @@ export const useFavorites = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
+  // Read once per render, so the effect depends on a plain variable (lint can check it)
+  const token = localStorage.getItem("access_token");
+
   // Fetch user's favorites on mount and when user changes (only if authenticated)
   useEffect(() => {
     const fetchFavorites = async () => {
-      // Check if user is authenticated
-      const token = localStorage.getItem("access_token");
       if (!token) {
         setFavorites([]);
         setLoading(false);
@@ -43,7 +44,7 @@ export const useFavorites = () => {
     };
 
     fetchFavorites();
-  }, [localStorage.getItem("access_token")]);
+  }, [token]);
 
   const addFavorite = async (movieId) => {
     try {

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import { useState, useEffect } from "react";
 import { motion } from "framer-motion";
 import { Search, X } from "lucide-react";
 
@@ -11,7 +11,7 @@ const SearchBar = ({ onSearch, placeholder = "Search movies..." }) => {
     }, 500);
 
     return () => clearTimeout(timer);
-  }, [searchTerm]);
+  }, [searchTerm, onSearch]);
 
   const handleClear = () => {
     setSearchTerm("");

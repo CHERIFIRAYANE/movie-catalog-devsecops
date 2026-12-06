@@ -2,13 +2,12 @@
  * Advanced Search Component
  * Professional full-text search with filtering by genre, year, and rating
  */
-import React, { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Search,
   X,
   Loader,
-  ChevronDown,
   Filter,
   RotateCcw,
 } from "lucide-react";
@@ -99,6 +98,9 @@ const AdvancedSearch = ({
     if (availableGenres.length > 0 || yearMin || yearMax || ratingMin) {
       handleSearch(1);
     }
+    // Intentional: re-search only when a filter changes, not on every keystroke in the query.
+    // handleSearch is a new function on every render: adding it here would loop forever.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedGenres, yearMin, yearMax, ratingMin]);
 
   // Perform search
@@ -134,6 +136,8 @@ const AdvancedSearch = ({
   // Initial search on mount
   useEffect(() => {
     handleSearch(1);
+    // Intentional: run once on mount (same reason as above)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Reset filters

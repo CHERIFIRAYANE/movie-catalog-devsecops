@@ -188,8 +188,8 @@ export default function VerifyEmail() {
               {/* Instructions */}
               <div className="p-3 bg-blue-900/20 border border-blue-500/50 rounded-lg">
                 <p className="text-blue-300 text-sm">
-                  Enter the 6-digit code sent to your email, or click "Resend"
-                  if you didn't receive it.
+                  Enter the 6-digit code sent to your email, or click &quot;Resend&quot;
+                  if you didn&apos;t receive it.
                 </p>
               </div>
 

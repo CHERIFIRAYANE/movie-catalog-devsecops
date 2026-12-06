@@ -3,7 +3,6 @@
  * Displays paginated grid of movies with search and filters
  */
 
-import React from "react";
 import MovieCard from "./MovieCard";
 import SearchBar from "./SearchBar";
 import Pagination from "./Pagination";

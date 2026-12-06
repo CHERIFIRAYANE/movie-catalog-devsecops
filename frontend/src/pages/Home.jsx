@@ -3,7 +3,7 @@
  * Main catalog browsing page with search and pagination
  */
 
-import React, { useCallback, useState } from "react";
+import { useState } from "react";
 import MovieGrid from "../components/MovieGrid";
 import MovieModal from "../components/MovieModal";
 import { useMovies } from "../hooks/useMovies";
@@ -46,11 +46,6 @@ const Home = ({ favorites, onAddFavorite, onRemoveFavorite }) => {
     }
   };
 
-  // Memoize setSearchTerm to prevent SearchBar from re-running its effects
-  const memoizedSetSearchTerm = useCallback(setSearchTerm, [setSearchTerm]);
-  const memoizedNextPage = useCallback(nextPage, [nextPage]);
-  const memoizedPrevPage = useCallback(prevPage, [prevPage]);
-  const memoizedSetSelectedMovieId = useCallback(setSelectedMovieId, []);
 
   return (
     <div className="min-h-screen bg-transparent dark:bg-dark-900 py-8 transition-colors duration-300">
@@ -74,13 +69,13 @@ const Home = ({ favorites, onAddFavorite, onRemoveFavorite }) => {
           page={page}
           hasNext={hasNext}
           totalCount={count}
-          onNextPage={memoizedNextPage}
-          onPrevPage={memoizedPrevPage}
-          onSearch={memoizedSetSearchTerm}
+          onNextPage={nextPage}
+          onPrevPage={prevPage}
+          onSearch={setSearchTerm}
           isFavoritedFn={isFavorited}
           onFavorite={handleAddFavorite}
           onUnfavorite={handleRemoveFavorite}
-          onMovieClick={memoizedSetSelectedMovieId}
+          onMovieClick={setSelectedMovieId}
         />
       </div>
 

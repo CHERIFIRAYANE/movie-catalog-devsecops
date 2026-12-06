@@ -3,8 +3,7 @@
  * Display user's saved favorite movies
  */
 
-import React, { useState } from "react";
-import { motion } from "framer-motion";
+import { useState } from "react";
 import MovieCard from "../components/MovieCard";
 import LoadingSpinner from "../components/LoadingSpinner";
 import MovieModal from "../components/MovieModal";

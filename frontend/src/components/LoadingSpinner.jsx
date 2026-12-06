@@ -3,7 +3,6 @@
  * Shows loading state while fetching data
  */
 
-import React from "react";
 
 const LoadingSpinner = ({ message = "Loading movies..." }) => {
   return (

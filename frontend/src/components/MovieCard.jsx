@@ -1,6 +1,6 @@
-import React, { useState } from "react";
+import { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Heart, Star, Calendar, AlertCircle } from "lucide-react";
+import { Star, Calendar, AlertCircle } from "lucide-react";
 import FavoriteButton from "./FavoriteButton";
 
 const MovieCard = ({

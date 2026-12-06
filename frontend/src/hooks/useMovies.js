@@ -5,7 +5,7 @@
  *   const { movies, loading, error, nextPage, prevPage } = useMovies()
  */
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { getMovies } from "../services/api";
 
 export const useMovies = (initialPage = 1, initialSearch = "") => {
@@ -36,12 +36,14 @@ export const useMovies = (initialPage = 1, initialSearch = "") => {
     fetchMovies();
   }, [page, search]);
 
-  const nextPage = () => setPage((p) => p + 1);
-  const prevPage = () => setPage((p) => Math.max(1, p - 1));
-  const setSearchTerm = (term) => {
+  // useCallback: the same function on every render, so components that receive them
+  // (SearchBar's effect) don't re-run just because this hook re-rendered
+  const nextPage = useCallback(() => setPage((p) => p + 1), []);
+  const prevPage = useCallback(() => setPage((p) => Math.max(1, p - 1)), []);
+  const setSearchTerm = useCallback((term) => {
     setSearch(term);
     setPage(1);
-  };
+  }, []);
 
   return {
     movies,

@@ -2,7 +2,7 @@
  * Advanced Search Page
  * Advanced movie search backed by the Django API
  */
-import React, { useState, useCallback, useEffect } from "react";
+import { useState, useCallback, useEffect } from "react";
 import AdvancedSearch from "../components/AdvancedSearch";
 import MovieModal from "../components/MovieModal";
 import MovieCard from "../components/MovieCard";
@@ -49,7 +49,6 @@ function Search({ isFavorited, onFavorite, onUnfavorite }) {
     loadRecommendations();
   }, [loadRecommendations]);
 
-  const memoizedSetSelectedMovieId = useCallback(setSelectedMovieId, []);
 
   const recommendationsSection = (
     <section className="pt-2 pb-5">
@@ -82,7 +81,7 @@ function Search({ isFavorited, onFavorite, onUnfavorite }) {
                   isFavorited={isFavorited(movie.id)}
                   onFavorite={handleAddFavorite}
                   onUnfavorite={handleRemoveFavorite}
-                  onMovieClick={memoizedSetSelectedMovieId}
+                  onMovieClick={setSelectedMovieId}
                 />
                 <p className="mt-2 px-1 text-xs font-medium text-slate-700 dark:text-slate-300">
                   {movie.recommendation_reason || "Suggested for you"}
@@ -103,7 +102,7 @@ function Search({ isFavorited, onFavorite, onUnfavorite }) {
   return (
     <div>
       <AdvancedSearch
-        onMovieClick={memoizedSetSelectedMovieId}
+        onMovieClick={setSelectedMovieId}
         isFavorited={isFavorited}
         onFavorite={handleAddFavorite}
         onUnfavorite={handleRemoveFavorite}
