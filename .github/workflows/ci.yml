@@ -1,0 +1,17 @@
+name: CI
+
+on: push
+
+jobs:
+  hello:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: say hello
+        run: echo "Hello, this is my fist ci pipeline"
+      - name: show where i am
+        run: |
+          whoami
+          pwd 
+          ls
+      - name: show the event
+        run: echo "Triggered by ${{ github.event_name }} on ${{ github.ref_name }} by ${{ github.actor }}"
