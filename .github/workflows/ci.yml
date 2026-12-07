@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  pull_request: #runs on every pull request
+  push: # and runs on every push to main
+    branches: [main]
+
+permissions: # github assings a token to every job to talk to github's API: contents: read = this token can only read the code. Placing it at the top applies it to every job
+  contents: read
+
+jobs:
+  backend:
+    name: backend (flake8 + tests)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10 # the default is 360 minutes, will burn 6 hours of free minutes
+    defaults: #each run: starts in backend/ instead of the repo root: is like CD to backend on each run on the Backend JOB
+      run:
+        working-directory: backend
+
+    services: # github runs docker run before the fist step, and deletes the container after the job
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: ci-test-only
+          POSTGRES_DB: movie_db
+        ports:
+          - 5432:5432 #mapping vm port to container port: meaning the vm will reach the container on localhost:5432
+
+        # ">- YAML syntax: "join the following lines into one line". It's just a long docker run option string, written over several lines for readability"
+
+        options:
+          >- # GitHub waits until pg_isready succeeds (every 5 s, up to 10 times) before running the steps. It's a readiness probe, like in Kubernetes
+          --health-cmd "pg_isready -U postgres" 
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      SECRET_KEY: ci-test-only-not-a-real-key
+      DATABASE_PASSWORD: ci-test-only
+      DATABASE_HOST: localhost
+      DATABASE_PORT: "5432"
+      DEBUG: "False"
+
+    steps:
+      - name: Get the code
+        #  official GitHub action, pinned to the commit of tag v7.0.1 (a tag can be moved, a commit SHA can't)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: install python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Lint (flake8)
+        run: flake8
+
+      - name: Tests (Django + Postgres)
+        run: python manage.py test --verbosity 2
