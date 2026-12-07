@@ -2,7 +2,7 @@
 Tests for movies app models and views.
 """
 from datetime import date
-from django.test import TestCase, Client
+from django.test import TestCase
 from django.contrib.auth.models import User
 from movies.models import Movie, Favorite
 from rest_framework.test import APIClient

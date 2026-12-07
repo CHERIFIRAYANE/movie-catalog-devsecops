@@ -4,12 +4,14 @@ Django settings for movie_catalog project.
 
 import os
 import sys
+from datetime import timedelta
 from pathlib import Path
 from dotenv import load_dotenv
 from django.core.exceptions import ImproperlyConfigured
 
 # Load environment variables from .env
 load_dotenv()
+
 
 def required_env(name):
     """Return a required setting, or stop the app if it is missing.
@@ -26,6 +28,7 @@ def required_env(name):
     if not value or value == 'change-me':
         raise ImproperlyConfigured(f'{name} must be set to a real value')
     return value
+
 
 # Build paths
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -48,13 +51,13 @@ INSTALLED_APPS = [
     'django.contrib.sessions',
     'django.contrib.messages',
     'django.contrib.staticfiles',
-    
+
     # Third-party
     'rest_framework',
     'corsheaders',
     'django_filters',
     'rest_framework_simplejwt',
-    
+
     # Local apps
     'movies.apps.MoviesConfig',
 ]
@@ -197,8 +200,6 @@ SECURE_HSTS_INCLUDE_SUBDOMAINS = os.getenv('SECURE_HSTS_INCLUDE_SUBDOMAINS', 'Fa
 SECURE_HSTS_PRELOAD = os.getenv('SECURE_HSTS_PRELOAD', 'False') == 'True'
 
 # JWT Configuration
-from datetime import timedelta
-
 SIMPLE_JWT = {
     'ACCESS_TOKEN_LIFETIME': timedelta(minutes=15),
     'REFRESH_TOKEN_LIFETIME': timedelta(days=7),

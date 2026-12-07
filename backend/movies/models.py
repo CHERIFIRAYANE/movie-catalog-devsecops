@@ -77,14 +77,14 @@ class EmailVerification(models.Model):
     user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='email_verification')
     token = models.CharField(max_length=256, unique=True)
     verification_code = models.CharField(max_length=6)  # 6-digit backup code
-    
+
     is_used = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     expires_at = models.DateTimeField()
-    
+
     resend_count = models.IntegerField(default=0)
     max_resends = 5
-    
+
     email_sent_at = models.DateTimeField(null=True, blank=True)
     delivery_status = models.CharField(
         max_length=50,
@@ -100,16 +100,16 @@ class EmailVerification(models.Model):
     class Meta:
         db_table = 'movies_email_verification'
         ordering = ['-created_at']
-    
+
     def __str__(self):
         return f"Verification for {self.user.email}"
-    
+
     @classmethod
     def create_for_user(cls, user):
         """Generate verification token and code for a user."""
         token = secrets.token_urlsafe(32)
         code = f'{secrets.randbelow(1000000):06d}'
-        
+
         verification = cls.objects.create(
             user=user,
             token=token,
@@ -124,22 +124,22 @@ class UserProfile(models.Model):
     UserProfile model: stores optional user profile information.
     """
     user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='profile')
-    
+
     # Optional fields
     full_name = models.CharField(max_length=255, blank=True)
     bio = models.TextField(blank=True)
     avatar_url = models.URLField(blank=True, null=True)
-    
+
     # Preferences
     receive_recommendations = models.BooleanField(default=True)
     receive_notifications = models.BooleanField(default=True)
-    
+
     # Metadata
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
-    
+
     class Meta:
         db_table = 'movies_user_profile'
-    
+
     def __str__(self):
         return f"Profile for {self.user.email}"

@@ -7,14 +7,23 @@ from rest_framework import viewsets, status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework.permissions import IsAuthenticated, AllowAny
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework.filters import SearchFilter, OrderingFilter
+from django.contrib.auth import authenticate
+from django.contrib.auth.models import User
 from django.core.cache import cache
+from django.core.mail import send_mail
 from django.db.models import Q
 from django.utils import timezone
-from movies.models import Movie, Favorite
+from movies.models import Movie, Favorite, EmailVerification, UserProfile
 from movies.serializers import MovieSerializer, MovieDetailSerializer, FavoriteSerializer
+from movies.serializers import (
+    UserRegistrationSerializer, UserLoginSerializer,
+    EmailVerificationSerializer, ResendVerificationSerializer,
+    UserProfileSerializer
+)
 from movies.filters import MovieFilter
 
 logger = logging.getLogger(__name__)
@@ -77,7 +86,7 @@ class MovieViewSet(viewsets.ReadOnlyModelViewSet):
     """
     ViewSet for Movie model.
     Provides list and retrieve actions with search, filtering, and caching.
-    
+
     Endpoints:
     - GET /api/movies/ - List all movies (paginated, cached)
     - GET /api/movies/{id}/ - Get single movie detail (cached)
@@ -147,7 +156,7 @@ class FavoriteViewSet(viewsets.ModelViewSet):
     """
     ViewSet for Favorite model.
     Allows authenticated users to add/remove favorite movies.
-    
+
     Endpoints:
     - GET /api/favorites/ - List user's favorites (requires auth)
     - POST /api/favorites/ - Add movie to favorites (requires auth)
@@ -227,7 +236,10 @@ def _get_personalized_recommendations(user, limit):
     # Limit evaluation window for performance while keeping quality.
     candidate_movies = list(
         Movie.objects.exclude(id__in=favorite_ids)
-        .only('id', 'title', 'release_date', 'genres', 'vote_average', 'overview', 'poster_url', 'budget', 'revenue', 'created_at')
+        .only(
+            'id', 'title', 'release_date', 'genres', 'vote_average',
+            'overview', 'poster_url', 'budget', 'revenue', 'created_at',
+        )
         .order_by('-vote_average', '-release_date')[:500]
     )
 
@@ -342,7 +354,7 @@ def recommendations(request):
 def advanced_search(request):
     """
     Advanced search endpoint backed by PostgreSQL.
-    
+
     Query Parameters:
     - q: Search query (searches title and overview)
     - genres: Comma-separated genres filter (e.g., "Action,Drama")
@@ -351,7 +363,7 @@ def advanced_search(request):
     - rating_min: Minimum vote average (0-10)
     - page: Page number (default: 1)
     - page_size: Results per page (default: 20, max: 100)
-    
+
     Example:
     /api/movies/search/?q=action&genres=Action,Thriller&year_min=2010&rating_min=7
     """
@@ -364,19 +376,19 @@ def advanced_search(request):
         rating_min = request.query_params.get('rating_min')
         page = int(request.query_params.get('page', 1))
         page_size = int(request.query_params.get('page_size', 20))
-        
+
         # Parse genres
         genres_list = [g.strip() for g in genres.split(',') if g.strip()] if genres else None
-        
+
         # Parse numbers
         year_min = int(year_min) if year_min else None
         year_max = int(year_max) if year_max else None
         rating_min = float(rating_min) if rating_min else None
-        
+
         # Ensure valid page and page_size
         page = max(1, page)
         page_size = max(1, min(page_size, 100))
-        
+
         queryset = Movie.objects.all()
         if query:
             queryset = queryset.filter(
@@ -408,7 +420,7 @@ def advanced_search(request):
             'available_genres': [],
             'available_years': [],
         })
-    
+
     except Exception as e:
         logger.exception('Advanced search error')
         return Response(
@@ -421,7 +433,7 @@ def advanced_search(request):
 def search_autocomplete(request):
     """
     Autocomplete suggestions for movie search.
-    
+
     Query Parameters:
     - q: Partial query (minimum 1 character)
     - limit: Maximum suggestions (default: 10, max: 50)
@@ -429,21 +441,21 @@ def search_autocomplete(request):
     try:
         query = request.query_params.get('q', '').strip()
         limit = int(request.query_params.get('limit', 10))
-        
+
         # Validate input
         if not query or len(query) < 1:
             return Response({'suggestions': []})
-        
+
         limit = max(1, min(limit, 50))
-        
+
         suggestions = list(
             Movie.objects.filter(title__icontains=query)
             .order_by('title')
             .values_list('title', flat=True)[:limit]
         )
-        
+
         return Response({'suggestions': suggestions})
-    
+
     except Exception as e:
         logger.exception('Autocomplete error')
         return Response(
@@ -454,35 +466,11 @@ def search_autocomplete(request):
 
 # ===================== AUTHENTICATION VIEWS =====================
 
-from django.contrib.auth.models import User
-from django.contrib.auth import authenticate
-from rest_framework_simplejwt.tokens import RefreshToken
-from django.core.mail import send_mail
-from django.utils import timezone
-from movies.models import EmailVerification, UserProfile
-from movies.serializers import (
-    UserRegistrationSerializer, UserLoginSerializer,
-    EmailVerificationSerializer, ResendVerificationSerializer,
-    UserProfileSerializer
-)
-import dns.resolver
-
-
-def validate_email_domain(email):
-    """Check if email domain can receive mail (has MX records)."""
-    try:
-        domain = email.split('@')[1]
-        mx_records = dns.resolver.resolve(domain, 'MX')
-        return bool(mx_records)
-    except:
-        # If DNS lookup fails, allow it (domain might be valid but DNS unreachable)
-        return True
-
 
 def send_verification_email(user, verification):
     """Send verification email to user."""
     verification_url = f'http://localhost:5173/verify?token={verification.token}'
-    
+
     email_body = f'''
 Hello,
 
@@ -500,7 +488,7 @@ If you didn't create this account, please ignore this email.
 Best regards,
 Movie Catalog Team
 '''
-    
+
     try:
         send_mail(
             subject='Verify your email address',
@@ -509,11 +497,11 @@ Movie Catalog Team
             recipient_list=[user.email],
             fail_silently=False,
         )
-        
+
         verification.email_sent_at = timezone.now()
         verification.delivery_status = 'delivered'
         verification.save()
-        
+
         return True
     except Exception as e:
         logger.error(f'Failed to send verification email: {str(e)}')
@@ -529,7 +517,7 @@ def register(request):
     User registration endpoint.
     Creates a new user account and returns JWT tokens.
     No email verification required for school project.
-    
+
     Request body:
     {
         "email": "user@example.com",
@@ -538,28 +526,28 @@ def register(request):
     }
     """
     serializer = UserRegistrationSerializer(data=request.data)
-    
+
     if not serializer.is_valid():
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
-    
+
     email = serializer.validated_data['email'].lower()
-    
+
     # Check if email already registered
     if User.objects.filter(email=email).exists():
         return Response(
             {'error': 'Email already registered'},
             status=status.HTTP_400_BAD_REQUEST
         )
-    
+
     # Create user and mark as active immediately
     user = serializer.save()
     user.email = email
     user.is_active = True  # Mark active immediately (no email verification needed)
     user.save()
-    
+
     # Generate JWT tokens
     refresh = RefreshToken.for_user(user)
-    
+
     return Response(
         {
             'message': 'Account created successfully! You are now logged in.',
@@ -581,7 +569,7 @@ def login(request):
     """
     User login endpoint.
     Returns JWT tokens (access and refresh) on successful authentication.
-    
+
     Request body:
     {
         "email": "user@example.com",
@@ -589,13 +577,13 @@ def login(request):
     }
     """
     serializer = UserLoginSerializer(data=request.data)
-    
+
     if not serializer.is_valid():
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
-    
+
     email = serializer.validated_data['email'].lower()
     password = serializer.validated_data['password']
-    
+
     # Get user by email
     try:
         user = User.objects.get(email=email)
@@ -604,25 +592,25 @@ def login(request):
             {'error': 'Invalid email or password'},
             status=status.HTTP_401_UNAUTHORIZED
         )
-    
+
     # Authenticate user
     user = authenticate(username=user.username, password=password)
-    
+
     if not user:
         return Response(
             {'error': 'Invalid email or password'},
             status=status.HTTP_401_UNAUTHORIZED
         )
-    
+
     if not user.is_active:
         return Response(
             {'error': 'Account is inactive. Please contact support.'},
             status=status.HTTP_401_UNAUTHORIZED
         )
-    
+
     # Generate JWT tokens
     refresh = RefreshToken.for_user(user)
-    
+
     return Response({
         'access_token': str(refresh.access_token),
         'refresh_token': str(refresh),
@@ -640,7 +628,7 @@ def verify_email(request):
     """
     Email verification endpoint.
     Accepts either a verification token or code to verify user's email.
-    
+
     Request body (one of):
     {
         "token": "abc123xyz..."
@@ -651,13 +639,13 @@ def verify_email(request):
     }
     """
     serializer = EmailVerificationSerializer(data=request.data)
-    
+
     if not serializer.is_valid():
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
-    
+
     token = serializer.validated_data.get('token')
     code = serializer.validated_data.get('verification_code')
-    
+
     # Find verification record
     if token:
         verification = EmailVerification.objects.filter(
@@ -671,20 +659,20 @@ def verify_email(request):
             is_used=False,
             expires_at__gt=timezone.now()
         ).first()
-    
+
     if not verification:
         return Response(
             {'error': 'Invalid or expired verification token/code'},
             status=status.HTTP_400_BAD_REQUEST
         )
-    
+
     # Mark user as active and verification as used
     verification.user.is_active = True
     verification.user.save()
-    
+
     verification.is_used = True
     verification.save()
-    
+
     return Response({
         'message': 'Email verified successfully! You can now login.',
         'email': verification.user.email
@@ -697,19 +685,19 @@ def resend_verification(request):
     """
     Resend verification email endpoint.
     Rate-limited to prevent spam.
-    
+
     Request body:
     {
         "email": "user@example.com"
     }
     """
     serializer = ResendVerificationSerializer(data=request.data)
-    
+
     if not serializer.is_valid():
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
-    
+
     email = serializer.validated_data['email'].lower()
-    
+
     # Find user
     try:
         user = User.objects.get(email=email)
@@ -718,13 +706,13 @@ def resend_verification(request):
             {'error': 'User not found'},
             status=status.HTTP_404_NOT_FOUND
         )
-    
+
     if user.is_active:
         return Response(
             {'error': 'Email already verified'},
             status=status.HTTP_400_BAD_REQUEST
         )
-    
+
     # Get verification record
     try:
         verification = EmailVerification.objects.get(user=user)
@@ -733,14 +721,14 @@ def resend_verification(request):
             {'error': 'No verification record found'},
             status=status.HTTP_404_NOT_FOUND
         )
-    
+
     # Check resend limit
     if verification.resend_count >= verification.max_resends:
         return Response(
             {'error': 'Too many resend attempts. Try again later.'},
             status=status.HTTP_429_TOO_MANY_REQUESTS
         )
-    
+
     # Check time between resends (minimum 1 minute)
     if verification.email_sent_at:
         time_diff = (timezone.now() - verification.email_sent_at).total_seconds()
@@ -749,17 +737,17 @@ def resend_verification(request):
                 {'error': f'Wait {int(60 - time_diff)} seconds before resending'},
                 status=status.HTTP_429_TOO_MANY_REQUESTS
             )
-    
+
     # Send email again
     verification.resend_count += 1
     verification.save()
-    
+
     email_sent = send_verification_email(user, verification)
-    
+
     message = 'Verification email resent'
     if not email_sent:
         message += ' (Note: Email sending issue, use code: ' + verification.verification_code + ')'
-    
+
     return Response({
         'message': message,
         'verification_code': verification.verification_code  # For development/testing
@@ -777,12 +765,12 @@ def user_profile(request):
             {'error': 'Authentication required'},
             status=status.HTTP_401_UNAUTHORIZED
         )
-    
+
     try:
         profile = request.user.profile
     except UserProfile.DoesNotExist:
         profile = UserProfile.objects.create(user=request.user)
-    
+
     serializer = UserProfileSerializer(profile)
     return Response(serializer.data)
 
@@ -798,16 +786,16 @@ def update_profile(request):
             {'error': 'Authentication required'},
             status=status.HTTP_401_UNAUTHORIZED
         )
-    
+
     try:
         profile = request.user.profile
     except UserProfile.DoesNotExist:
         profile = UserProfile.objects.create(user=request.user)
-    
+
     serializer = UserProfileSerializer(profile, data=request.data, partial=True)
-    
+
     if serializer.is_valid():
         serializer.save()
         return Response(serializer.data)
-    
+
     return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
