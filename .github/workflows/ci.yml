@@ -127,3 +127,30 @@ jobs:
           version: "1.33.1" # the zizmor version itself (the action's default is "latest")
           persona: pedantic
           # advanced-security: true is the default: results go to Security → Code scanning
+
+  manifests: # Kubernetes manifests validation job
+    name: manifests (kubeconform)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Get the code # the first step is always to get the code.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate Kubernetes manifests against the 1.34 schemas
+
+        # run a container (create +start), with the following docker params:
+        # --rm: delete the container after it exits
+        # -v "$PWD:/repo": mount the repo root into the container at /repo (like copying the repo into the container at /repo)
+        # -w /repo: set the working directory inside the container to /repo (like CD into /repo)
+        # ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e: the container image (kubeconform v0.8.0, pinned to a specific digest)
+        # -strict: unknown fields (typos like imagePulPolicy) are errors; Kubernetes itself would silently ignore them
+        # summary: print a summary of the validation results
+        # kubernetes-version 1.34.0: validate against Kubernetes v1.34 schemas
+        # ignore-filename-pattern 'values\.yaml' k8s/: ignore any file named values.yaml (common in Helm charts, like the openBao chart we used in this project) under the k8s/ directory, and validate all other files under k8s/
+
+        run: >- # run a container (create +start)
+          docker run --rm -v "$PWD:/repo" -w /repo
+          ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e
+          -strict -summary -kubernetes-version 1.34.0
+          -ignore-filename-pattern 'values\.yaml' k8s/
