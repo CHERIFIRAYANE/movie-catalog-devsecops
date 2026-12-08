@@ -8,6 +8,16 @@ on:
 permissions: # github assings a token to every job to talk to github's API: contents: read = this token can only read the code. Placing it at the top applies it to every job
   contents: read
 
+# concurrency: if I push again while a run is still going, cancel the old run.
+#(example with cuncurrency: 10:00  push A  →  run 1 starts
+#10:01  push B  →  run 2 starts, run 1 CANCELLED
+#10:02  push C  →  run 3 starts, run 2 CANCELLED)
+# Only the newest run of each PR (and of main) is useful.
+# Each PR has its own group (CI-6, CI-7...), so PRs never cancel each other.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   backend: # a job needs two spaces
     name: backend (flake8 + tests)
@@ -19,7 +29,7 @@ jobs:
 
     services: # github runs docker run before the fist step, and deletes the container after the job
       postgres:
-        image: postgres:16
+        image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a # v16
         env:
           POSTGRES_PASSWORD: ci-test-only
           POSTGRES_DB: movie_db
@@ -66,7 +76,7 @@ jobs:
         run: python manage.py test --verbosity 2
 
   frontend: # frontend needs two spaces
-    name: frontend (lint + tests + buld)
+    name: frontend (lint + tests + build)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
@@ -98,3 +108,22 @@ jobs:
       - name: build
         run: npm run build # the build, builds the JS bundle into dist/
 
+  zizmor:
+    name: zizmor (workflow security)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read # read the code (job-level permissions REPLACE the top-level ones, so repeat it)
+      security-events: write # upload the results to the Security tab
+    steps:
+      - name: Get the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run zizmor
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          version: "1.33.1" # the zizmor version itself (the action's default is "latest")
+          persona: pedantic
+          # advanced-security: true is the default: results go to Security → Code scanning
