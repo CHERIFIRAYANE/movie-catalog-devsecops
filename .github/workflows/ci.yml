@@ -9,7 +9,7 @@ permissions: # github assings a token to every job to talk to github's API: cont
   contents: read
 
 jobs:
-  backend:
+  backend: # a job needs two spaces
     name: backend (flake8 + tests)
     runs-on: ubuntu-24.04
     timeout-minutes: 10 # the default is 360 minutes, will burn 6 hours of free minutes
@@ -46,7 +46,7 @@ jobs:
       - name: Get the code
         #  official GitHub action, pinned to the commit of tag v7.0.1 (a tag can be moved, a commit SHA can't)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
+        with: # action parameters: persist-credentials = false means the action won't store the token in the git config, so the next steps can't push to the repo (which is good for security)
           persist-credentials: false
 
       - name: install python
@@ -64,3 +64,37 @@ jobs:
 
       - name: Tests (Django + Postgres)
         run: python manage.py test --verbosity 2
+
+  frontend: # frontend needs two spaces
+    name: frontend (lint + tests + buld)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - name: Get the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: install node JS
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "20" # same as the Dockerfile (node:20-alpine)
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json # specifying the lock file path
+
+      - name: Install dependencies
+        run: npm ci # exact versions: integrity hashes from npm-lock-json file
+
+      - name: lint
+        run: npm run lint #linting
+
+      - name: tests
+        run: npx vitest run #running the frontend tests, "run" = once; plain vitest = watch mode, would hang the job
+
+      - name: build
+        run: npm run build # the build, builds the JS bundle into dist/
+
