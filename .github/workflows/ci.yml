@@ -170,11 +170,10 @@ jobs:
           persist-credentials: false # never store the token in the git config.
 
       - name: Install kind (checksum verified)
-        run:
-          | # | means "join the following lines into one string, with newlines preserved", so downlaod the binary, verify the checksum against the official SHA256, and install it to /usr/local/bin/kind, with executable permissions (0755)
-          curl -sSfLo kind "https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/kind-linux-amd64"
-          echo "${KIND_SHA256}  kind" | sha256sum --check
-          sudo install -m 0755 kind /usr/local/bin/kind
+        run: |
+          curl -sSfLo "${RUNNER_TEMP}/kind" "https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/kind-linux-amd64"
+          echo "${KIND_SHA256}  ${RUNNER_TEMP}/kind" | sha256sum --check
+          sudo install -m 0755 "${RUNNER_TEMP}/kind" /usr/local/bin/kind
 
         # create the cluster with kind create cluster, using tehe KIND_NODE_IMAGE (kindest/node:v1.34.11) image, and wait up to 120 seconds for the cluster to be ready (the default is 60 seconds, which is too short for a slow CI runner)
       - name: Create a kind cluster
