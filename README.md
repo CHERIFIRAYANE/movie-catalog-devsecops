@@ -1,5 +1,7 @@
 # Movie Catalog on Kubernetes (DevSecOps practice)
 
+[![CI](https://github.com/CHERIFIRAYANE/movie-catalog-devsecops/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/CHERIFIRAYANE/movie-catalog-devsecops/actions/workflows/ci.yml)
+
 A movie catalog web app (React, Django REST, PostgreSQL) deployed on a local Kubernetes cluster, used to practice Kubernetes, security and DevSecOps step by step.
 
 > Originally a school project. I rebuilt its containerization and Kubernetes deployment from scratch to practice DevSecOps.
@@ -50,15 +52,18 @@ Everything runs in the `devsecops` namespace. Allowed network flows (everything 
 ## What is implemented
 
 **Cluster**
+
 - kind cluster: 1 control plane and 2 workers, with Calico as the CNI (needed to enforce NetworkPolicies).
 - Traefik installed with Helm as the Ingress controller, exposed through a NodePort mapped to `localhost:80`.
 
 **Workloads**
+
 - Frontend and backend Deployments with liveness and readiness probes, plus CPU and memory requests and limits.
 - PostgreSQL as a StatefulSet with a persistent volume, configured through a ConfigMap and a Secret.
 - OpenBao (open-source fork of Vault) installed with Helm in its own namespace, in standalone mode with persistent storage and an audit log.
 
 **Security**
+
 - No secrets in Git: real Secrets are ignored, and only templates with placeholder values are committed.
 - **Secrets manager (OpenBao)** for the backend's signing key:
   - stored encrypted on disk, never in etcd (Kubernetes Secrets are only base64-encoded there);
@@ -77,6 +82,35 @@ Everything runs in the `devsecops` namespace. Allowed network flows (everything 
 - Default-deny NetworkPolicies for ingress **and** egress, plus one policy per allowed flow: Traefik → frontend/backend, backend → PostgreSQL, backend → CoreDNS, backend → OpenBao. No pod can reach the Internet.
 - RBAC: example Roles and a RoleBinding for a ServiceAccount, following least privilege.
 - Repository scanned with gitleaks before publishing.
+
+## CI pipeline
+
+Every pull request runs 5 jobs in GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)). The `main` branch is protected by a ruleset: no direct push, no force push, and a PR can only be merged (squash) when all 5 jobs pass.
+
+```mermaid
+flowchart LR
+  PR[Pull request] --> B[backend<br/>flake8 + tests on PostgreSQL]
+  PR --> F[frontend<br/>ESLint + Vitest + build]
+  PR --> Z[zizmor<br/>workflow security]
+  PR --> K[kubeconform<br/>manifest schemas]
+  PR --> D[kind<br/>server-side dry-run + PSA]
+  B & F & Z & K & D --> M[merge to main]
+```
+
+| Job                               | Checks                                                                                         |
+| --------------------------------- | ---------------------------------------------------------------------------------------------- |
+| backend                           | flake8, Django tests against a PostgreSQL 16 service container                                 |
+| frontend                          | ESLint, Vitest, production build                                                               |
+| zizmor                            | security audit of the workflow itself (pedantic), results in Code scanning                     |
+| manifests (kubeconform)           | every manifest is valid against the Kubernetes 1.34 schemas, strict mode                       |
+| manifests (kind + server dry-run) | a throwaway kind cluster accepts every manifest, including Pod Security Admission `restricted` |
+
+Pipeline hardening:
+
+- every action pinned by commit SHA, the PostgreSQL and kubeconform images by digest, the kind binary checked by SHA-256
+- `GITHUB_TOKEN` read-only by default, `persist-credentials: false` on checkout
+- repository settings: SHA pinning required, actions allowlist, approval for fork PRs
+- concurrency group: a new push cancels the previous run of the same PR
 
 ## Repository structure
 
@@ -165,6 +199,7 @@ Remove-Variable bytes, dbPassword   # remove the value from the shell session
 ```
 
 Things to know:
+
 - `POSTGRES_PASSWORD` is only used when the database volume is created for the first time. To change it later, you also need `ALTER USER postgres PASSWORD '...'` inside PostgreSQL.
 - The database password is still a Kubernetes Secret: moving it to OpenBao is the next step (see the roadmap). The backend's key is created by OpenBao itself in step 7.
 
@@ -203,6 +238,7 @@ Remove-Item Env:BAO_TOKEN
 ```
 
 Things to know:
+
 - OpenBao starts **sealed** after every restart (PC, Docker Desktop, pod): run `unseal.ps1` again. It does nothing if OpenBao is already unsealed, and restarts the backend if it was waiting for its key.
 - The Helm 4 + injector combination: `helm upgrade` on this release fails with a conflict on the webhook's `caBundle` (the injector writes its own CA there). Use `--force-conflicts`, then `kubectl rollout restart deployment/openbao-agent-injector -n openbao`.
 - The StatefulSet uses `OnDelete`: after an upgrade, delete `openbao-0` yourself, then unseal.
@@ -243,20 +279,20 @@ kubectl delete pod netpol-test -n devsecops
 
 This is a single-person lab on a laptop. What I would do differently in production:
 
-| | This lab | Production |
-| --- | --- | --- |
-| Unseal keys | 3 shares, 2 needed, in one file outside the repo | shares split between different people, or encrypted per person (`-pgp-keys`) |
-| Unsealing | by hand after each restart (`unseal.ps1`) | auto-unseal with a cloud KMS or an HSM |
-| Root token | kept for re-running `configure.sh` | used for the first setup, then revoked |
-| OpenBao servers | 1 (standalone) | 3+ with Raft (HA) |
-| TLS | disabled on the OpenBao listener | TLS everywhere |
-| Injector certificate | self-generated (hence the Helm conflict) | cert-manager |
-| Backups | not yet | scheduled snapshots stored outside the cluster |
+|                      | This lab                                         | Production                                                                   |
+| -------------------- | ------------------------------------------------ | ---------------------------------------------------------------------------- |
+| Unseal keys          | 3 shares, 2 needed, in one file outside the repo | shares split between different people, or encrypted per person (`-pgp-keys`) |
+| Unsealing            | by hand after each restart (`unseal.ps1`)        | auto-unseal with a cloud KMS or an HSM                                       |
+| Root token           | kept for re-running `configure.sh`               | used for the first setup, then revoked                                       |
+| OpenBao servers      | 1 (standalone)                                   | 3+ with Raft (HA)                                                            |
+| TLS                  | disabled on the OpenBao listener                 | TLS everywhere                                                               |
+| Injector certificate | self-generated (hence the Helm conflict)         | cert-manager                                                                 |
+| Backups              | not yet                                          | scheduled snapshots stored outside the cluster                               |
 
 ## Roadmap
 
 - [x] v0.0: app running on kind with Ingress, NetworkPolicies and basic RBAC; secrets removed from Git
-- [ ] v0.1: tested quick start on a fresh cluster, first public release
+- [x] v0.1: tested quick start on a fresh cluster, first public release
 - [ ] v0.2: hardening
   - [x] dedicated namespace, one ServiceAccount per app without API token
   - [x] Pod Security Admission `restricted`, every container non-root (including nginx on 8080)
@@ -265,7 +301,7 @@ This is a single-person lab on a laptop. What I would do differently in producti
   - [ ] NetworkPolicies in the `openbao` namespace
   - [ ] OpenBao snapshot backups
   - [ ] database password from OpenBao, then dynamic database credentials
-- [ ] v0.3: CI with GitHub Actions (tests, build, manifest validation)
+- [x] v0.3: CI with GitHub Actions (tests, build, manifest validation)
 - [ ] v0.4: supply chain security (gitleaks, Semgrep, Trivy, images on GHCR, SBOM, Cosign signatures)
 - [ ] v0.5: Helm chart and GitOps with Argo CD
 - [ ] v0.6: observability (Prometheus, Grafana, Loki)
