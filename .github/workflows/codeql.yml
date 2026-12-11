@@ -1,0 +1,73 @@
+name: CodeQL
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  # weekly: new CodeQL queries can find old bugs in code that hasn't changed
+  schedule:
+    # significance of the cron job: it runs at : minutes: 17, hours: 3, any day of the week, of any month, 0 is sunday, so 1 is monday, so this job will run each monday at 3:17PM
+    - cron: "17 3 * * 1"
+
+permissions:
+  contents: read # least privelege for the github workflow token, each job gets this permission, except for the analyze one that gets a write for the security events
+
+concurrency:
+  # group = "<workflow name>-<PR number, or branch ref if not a PR>"
+  # github.workflow = CodeQL (the "name:" at the top of this file)
+  # ||: take the left value; if it's empty, take the right one
+  #   - pull request #13           → CodeQL-13
+  #   - push to main, or schedule  → CodeQL-refs/heads/main
+  # a new run cancels the old one in the same group (cancel-in-progress)
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+# the matrix creates 3 separate jobs, one per language (no loop inside analyze):
+#   job "codeql (python)"                 checkout → init → analyze → upload SARIF  [category /language:python]
+#   job "codeql (javascript-typescript)"  checkout → init → analyze → upload SARIF  [category /language:javascript-typescript]
+#   job "codeql (actions)"                checkout → init → analyze → upload SARIF  [category /language:actions]
+# GitHub keeps one result set per category: a new upload replaces the old set of the SAME category only
+
+jobs: # we are handeling a cronjob
+  analyze:
+    name: codeql (${{ matrix.language }}) # creating 3 jobs running in parallele for each value in the matrix: job "codeql (python)", job "codeql (actions)".... etc
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write # allow
+
+    # strategy.matrix used usually to validate on different versions: example
+    #strategy:
+    #fail-fast: false
+    #matrix:
+    #python: ["3.11", "3.13"], the job will run on two versions of python
+    #os: [ubuntu-24.04, windows-2025] # on two different platforms, then reference them in the code with ${#{matrix.os}} or ${#{matrix.python}}
+
+    strategy: # cronjob strategy: the matrix is a list that allows us to map this one cronjob defintion to 3 jobs running in parallele, one for each language:
+      fail-fast: false # if one copy fails, cancel the others, it's set to true by default!
+      matrix:
+        language: [python, javascript-typescript, actions]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # CodeQL inti
+      # prepares CodeQL
+      - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          languages: ${{ matrix.language }}
+          # how codeql reads the code, it doesn't require building (in the case of python, javascript), for languages such as C, we need to build it automatically through "true", or manually through a set of commands
+          build-mode: none
+          # the set of rules to run:
+          # default: high confidence security queries, (min noise)
+          # security-extended: default + more security queries, medium noise
+          # security-and-quality extended + code quality (dead code, bad patterns) (high noise)
+          queries: security-extended
+        # CodeQL analyzer, builds the database, and runs the queries, in security-extended mode as we defined in the init codeql action
+        # NOTE!!!!: analyze (with matrix) doesn't loop, it created three seperate jobs for each language
+      - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          # category = a label on the upload, not a destination (all 3 SARIF go to Security → Code scanning)
+          # a new upload replaces only the old set with the SAME label: python never overwrites JS
+          category: /language:${{ matrix.language }} #
