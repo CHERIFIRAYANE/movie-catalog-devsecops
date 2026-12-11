@@ -189,3 +189,25 @@ jobs:
         run: >-
           kubectl apply --dry-run=server --warnings-as-errors -n devsecops
           -f k8s/app -f k8s/database -f k8s/network -f k8s/rbac -f k8s/examples -f k8s/tests
+
+  # secret scanning with gitleaks
+  gitleaks:
+    name: gitleaks (secrets scanning)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Get the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # how much history checkout downloads: 1 by default (only the last commit).
+          # 0 = everything: gitleaks needs every commit, since a secret deleted later is still in an older one
+          fetch-depth: 0
+
+      - name: scan the whole git history for secret leaks
+        # create and start a docker container with gitleaks image pinned to sha digest of the pinned version: -v: mount the current repo to /repo in the container
+        # then run git leaks on /repo, with --redact, because the repo is public, so redact any discovered leaked secrets
+        run: >-
+          docker run --rm -v "$PWD:/repo" 
+          ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+          git --redact --verbose  --no-banner /repo
