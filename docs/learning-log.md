@@ -5,6 +5,7 @@ frontend, Django REST backend, PostgreSQL) on Kubernetes, by hand.
 
 ## Contents
 
+0. [Who creates and runs each pod](#0-who-creates-and-runs-each-pod)
 1. [My setup](#1-my-setup)
 2. [Frontend: container and Deployment](#2-frontend-container-and-deployment)
 3. [Liveness and readiness probes](#3-liveness-and-readiness-probes)
@@ -24,6 +25,27 @@ frontend, Django REST backend, PostgreSQL) on Kubernetes, by hand.
 17. [Authentication: certificates, the CA and tokens](#17-authentication-certificates-the-ca-and-tokens)
 18. [Hardening: namespace, ServiceAccounts, Pod Security and NetworkPolicies](#18-hardening-namespace-serviceaccounts-pod-security-and-networkpolicies)
 19. [Secrets management with OpenBao](#19-secrets-management-with-openbao)
+20. [CI pipeline and security scans](#20-ci-pipeline-and-security-scans)
+
+---
+
+## 0. Who creates and runs each pod
+
+- **The kubelet runs on every node, control plane included.** It's a systemd service, not a pod. On the control plane it starts etcd, kube-apiserver, the scheduler and the controller-manager from files.
+- **Static pod** = a YAML file in the kubelet's `staticPodPath` (default `/etc/kubernetes/manifests`), run **without the API server**. That folder is empty on my workers: only the control plane has static pods. `kubectl` sees a read-only **mirror pod** named `<name>-<node>`. To remove it, delete the file.
+- **The scheduler places a pod once and never moves it.** My 2 CoreDNS pods were both on the control plane because of the order nodes became `Ready` (Calico installed after the cluster). `kubectl rollout restart deployment coredns -n kube-system` spread them to the workers.
+
+| | Bare pod | Deployment | DaemonSet | Static pod |
+| --- | --- | --- | --- | --- |
+| Created by | me | ReplicaSet controller | DaemonSet controller | kubelet, from a file |
+| How many | 1 | `replicas: N` | 1 per node | 1 per file |
+| Pod dies | gone | recreated | recreated on the same node | restarted by the kubelet |
+| In my cluster | `netpol-test` | backend, frontend, CoreDNS | kube-proxy, calico-node | etcd, kube-apiserver |
+
+```powershell
+docker exec cka-control-plane ls /etc/kubernetes/manifests
+kubectl get pods -A -o custom-columns=NAME:.metadata.name,OWNER:.metadata.ownerReferences[0].kind,NODE:.spec.nodeName
+```
 
 ---
 
@@ -3299,7 +3321,72 @@ mode lost everything.
 | NetworkPolicies in `openbao` (default-deny, allow backend Agents :8200 and the API server → injector) | `openbao` is open to every pod today |
 | Snapshot backup, then delete `backend-secret` | OpenBao must be the only source, without risk of losing the key |
 | PostgreSQL password from OpenBao (`DATABASE_PASSWORD_FILE`), then dynamic DB credentials | remove the last Kubernetes Secret |
-| Remove the `openbao-token` mount from the `backend` container | only the Agents need the JWT (least privilege) |
 | Transfer to the repo, README, tag `v0.2.0` | close v0.2 |
 
 ---
+
+## 20. CI pipeline and security scans
+
+v0.3 (CI) and the start of v0.4 (security scans). Workflow: branch → PR → green checks → squash merge. `main` is protected, so even I can't push to it directly.
+
+### 20.1 What I built
+
+| PR | Change |
+| --- | --- |
+| #1 #2 #3 | level 0: tests, lint, build and `npm audit` pass on my PC first (axios, react-router v7, flake8) |
+| #4 #5 | `ci.yml`: backend (flake8 + Django tests on a PostgreSQL service container) and frontend (ESLint, Vitest, build) |
+| #6 | zizmor (workflow security, SARIF to Security), postgres image pinned by digest, concurrency group |
+| #7 #8 | kubeconform (schemas, strict) and a kind cluster in CI with `kubectl apply --dry-run=server` (PSA included) |
+| #9 #11 | PR template with a security checklist |
+| #12 | gitleaks on the whole Git history + GitHub secret scanning and push protection |
+| #13 | CodeQL (python, javascript-typescript, actions), `security-extended`, weekly schedule |
+
+Repo settings: actions allowlist, SHA pinning required, read-only `GITHUB_TOKEN`, fork PRs need approval. Ruleset `protect-main`: PR required, required checks + up to date, squash only, linear history, no force push or deletion, no bypass.
+
+### 20.2 Concepts worth remembering
+
+| Concept | In one line |
+| --- | --- |
+| Pin by SHA, not tag | a tag can be moved to malicious code (tj-actions 2025, Trivy 2026); a commit SHA can't |
+| `permissions` | the job's token gets the minimum. Job-level replaces top-level. `security-events: write` = upload SARIF |
+| `persist-credentials: false` | the token isn't left in `.git/config` for later steps |
+| concurrency `group` | `CI-13` for PR #13, `CI-refs/heads/main` on main; `\|\|` takes the right value if the left is empty |
+| `fetch-depth: 0` | full history (default is 1 commit). Needed by gitleaks: a deleted secret stays in old commits |
+| `--redact` | a public repo has public logs: never print a secret |
+| `strategy.matrix` | one job definition → one job per value (`matrix.language`). Generic, not CodeQL-specific |
+| `cron: "17 3 * * 1"` | minute hour day month weekday → Mondays 03:17 UTC |
+| CodeQL on a PR | analyses all the code, **reports only lines the PR changed**. Full list on `main` |
+| `category` | a label on the uploaded results, so the 3 languages don't replace each other |
+| PSA labels | on the namespace; no labels = `privileged` = nothing checked. Server dry-run is checked too |
+| Required checks | matched by name: renaming a job means updating the ruleset |
+
+### 20.3 Security tests by category
+
+| Category | Tool | Status |
+| --- | --- | --- |
+| Secret scanning | push protection, gitleaks | ✅ |
+| SAST | CodeQL | ✅ (5 alerts to fix) |
+| CI/CD security | zizmor, SHA pinning, ruleset | ✅ |
+| IaC / config | kubeconform, PSA dry-run | ✅ (Trivy config next) |
+| SCA | Dependabot alerts, `npm audit` | 🟡 `dependabot.yml` next |
+| Container scanning | Trivy | next |
+| Supply chain | SBOM, attestations, Cosign | next |
+| DAST / runtime | OWASP ZAP / Falco | later |
+
+### 20.4 First CodeQL alerts (`backend/movies/views.py`)
+
+| Alert | Problem | Fix |
+| --- | --- | --- |
+| Information exposure through an exception (×3) | `str(e)` returned to the client, including on the public `/api/health/` | generic message to the client, details in `logger.exception` |
+| Log injection (×2) | the search text reaches a log line through the cache key: `\n` can forge fake entries | strip `\r` and `\n` before logging |
+
+Also found by reading the code: `/api/health/` returns 200 even when the database is down, so the readiness probe never fails.
+
+### 20.5 Mistakes
+
+| Mistake | Lesson |
+| --- | --- |
+| `git branch -c` (copy) instead of `git switch -c` → commits on `main` | check the branch before committing; the ruleset refused the push |
+| `curl -o kind` → exit 23 | name clash with the `kind/` folder: download to `$RUNNER_TEMP` |
+| PR template in `.github/workflows/` | GitHub only reads it from `.github/` |
+| forgot `fetch-depth: 0` at first | gitleaks would have scanned 1 commit and stayed green |
