@@ -29,12 +29,18 @@ from movies.filters import MovieFilter
 logger = logging.getLogger(__name__)
 
 
+def _safe_for_log(value):
+    """Remove line breaks so user input can't forge fake log lines (log injection, CodeQL py/log-injection)."""
+    return str(value).replace("\r", "").replace("\n", "")
+
+
 def _cache_get(key):
     """Read from cache and degrade gracefully if cache backend is unavailable."""
     try:
         return cache.get(key)
     except Exception as exc:
-        logger.warning("Cache GET failed for key '%s': %s", key, exc)
+        # the key can contain the user's search text: sanitize it before logging
+        logger.warning("Cache GET failed for key '%s': %s", _safe_for_log(key), exc)
         return None
 
 
@@ -43,7 +49,7 @@ def _cache_set(key, value, ttl):
     try:
         cache.set(key, value, ttl)
     except Exception as exc:
-        logger.warning("Cache SET failed for key '%s': %s", key, exc)
+        logger.warning("Cache SET failed for key '%s': %s", _safe_for_log(key), exc)
 
 
 def _cache_delete(key):
@@ -72,8 +78,10 @@ class HealthCheckView(APIView):
             # Test database connection
             Movie.objects.count()
             db_status = 'connected'
-        except Exception as e:
-            db_status = f'error: {str(e)}'
+        except Exception:
+            # public endpoint: never return the exception text (host, tables...), keep it in the server logs
+            logger.exception('Health check: database unreachable')
+            db_status = 'error'
 
         return Response({
             'status': 'healthy',
@@ -421,10 +429,11 @@ def advanced_search(request):
             'available_years': [],
         })
 
-    except Exception as e:
+    except Exception:
+        # details go to the server logs (logger.exception), never to the client
         logger.exception('Advanced search error')
         return Response(
-            {'error': 'Search failed', 'details': str(e)},
+            {'error': 'Search failed'},
             status=status.HTTP_500_INTERNAL_SERVER_ERROR
         )
 
@@ -456,10 +465,10 @@ def search_autocomplete(request):
 
         return Response({'suggestions': suggestions})
 
-    except Exception as e:
+    except Exception:
         logger.exception('Autocomplete error')
         return Response(
-            {'suggestions': [], 'error': str(e)},
+            {'suggestions': [], 'error': 'Autocomplete failed'},
             status=status.HTTP_500_INTERNAL_SERVER_ERROR
         )
 
