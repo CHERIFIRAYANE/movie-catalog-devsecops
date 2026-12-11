@@ -15,6 +15,12 @@ permissions: # github assings a token to every job to talk to github's API: cont
 # Only the newest run of each PR (and of main) is useful.
 # Each PR has its own group (CI-6, CI-7...), so PRs never cancel each other.
 concurrency:
+  # group = "<workflow name>-<PR number, or we take the branch ref if it's not a PR>"
+  # github.workflow = CI (the "name:" at the top of this file, it's the workflow's name)
+  # ||: take the left value; if it's empty, take the right one
+  #   - pull request #13           → ci-13
+  #   - push to main, or schedule  → ci-refs/heads/main
+  # a new run cancels the old one in the same group (cancel-in-progress)
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
