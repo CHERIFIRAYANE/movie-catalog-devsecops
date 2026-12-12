@@ -1,0 +1,61 @@
+version: 2 # version of the dependabot syntax (always 2)
+
+# This is not a ci manifest: it's just the github depandabot update
+# this config doesn't cover the security aspect, like alerts and security PRs, they are enabled through github's settings.concurrency:
+# summary: Dependency updates, configured through dependabot.yml :weekly PRs to newer versions
+
+updates:
+  # 1. GitHub Actions: updates the pinned SHA and the version comment next to it
+  - package-ecosystem: github-actions
+    directory: / # "/" = it looks in .github/workflows
+    schedule:
+      interval: weekly # instead of using cronjobs in actions, its equivalent is interval, so depandabot will scan this directory for new dependency updates weekly.
+    cooldown:
+      default-days: 7 # ingnores a new version updates until it's at least 7 days old: malicious versions are often caught in the first days
+    groups:
+      actions:
+        patterns: ["*"] # all the actions in one single PR
+    commit-message:
+      prefix: ci
+
+  # 2. Frontend dependencies: depandabot for npm
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7 # ingore updates until they're at least 7 days old.
+    open-pull-requests-limit: 3 # max 3 open PRs at the same time
+    groups:
+      npm-minor-patch:
+        update-types: [minor, patch] # low risk: one PR for all. A major gets its own PR (it can break the app)
+    commit-message:
+      prefix: chore(deps)
+
+  # Major, minor and patch updates: They are the part of the version number: example: Django: 4.2.3 : 4 is the major version: 2 is the minor, and 3 is the path or security patch
+  # the idea is that we group all the fixes for patch and minor updates (so when the second and third number of the version updates), and major updates will be in their seperate PRs
+  # that why we create a PR group for each directory, where we group the updates for minor changes and patches.
+
+  # 3. Backend dependencies, depandabot for pip
+  - package-ecosystem: pip
+    directory: /backend
+    schedule:
+      interval: weekly
+    cooldown: # ignore new dependency version updates for a week
+      default-days: 7
+    open-pull-requests-limit: 3
+    groups:
+      pip-minor-patch:
+        update-types: [minor, patch]
+    commit-message:
+      prefix: chore(deps)
+
+  # 4. Base images (the FROM lines of the Dockerfiles), depandabot for docker
+  - package-ecosystem: docker
+    directories: [/backend, /frontend]
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: chore(docker)
