@@ -1,5 +1,5 @@
 # Django & REST Framework
-Django==4.2.11
+Django==5.2.20
 djangorestframework==3.14.0
 django-cors-headers==4.0.0
 django-filter==23.5
@@ -19,7 +19,6 @@ whitenoise==6.6.0
 
 # Utilities
 requests==2.31.0
-python-dateutil==2.8.2
 pytz==2024.1
 email-validator==2.1.0
 dnspython==2.4.2
@@ -31,5 +30,4 @@ black==23.12.1
 flake8==6.1.0
 isort==5.13.2
 
-# Production
-dj-database-url==2.1.0
+
