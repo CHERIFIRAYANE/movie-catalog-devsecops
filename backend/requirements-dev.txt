@@ -1,0 +1,4 @@
+# Tools for CI and local development only: never installed in the Docker image
+# -r = include another file: first everything the app needs, then the dev tools
+-r requirements.txt
+flake8==6.1.0
