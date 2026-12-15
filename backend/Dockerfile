@@ -1,6 +1,6 @@
-FROM python:3.11-slim-bookworm AS builder
+FROM python:3.11-slim-trixie AS builder
 
-ENV PYTHONDONTWRITEBYTECODE=1 \ 
+ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     VIRTUAL_ENV=/opt/venv \
@@ -42,13 +42,16 @@ COPY requirements.txt .
 #install the req
 
 RUN pip install --upgrade pip \
-    && pip install -r requirements.txt
+    && pip install -r requirements.txt \
+    && pip uninstall -y setuptools \
+    && python -m pip uninstall -y pip 
+    
 
 
 
 
 
-FROM python:3.11-slim-bookworm AS runtime
+FROM python:3.11-slim-trixie AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -62,22 +65,28 @@ WORKDIR /app
 # useradd --system --gid app --home-dir /app --shell /usr/sbin/nologin app : This command creates a new system user called app, which is added to the app group. The --home-dir option specifies the home directory for the user, which is set to /app. The --shell option specifies the shell that the user will use, which is set to /usr/sbin/nologin. This means that the user will not be able to log in to the system, which is a security measure to prevent unauthorized access. The app user will be used to run the application in the container, which helps to improve security by limiting the permissions of the application
 
 # Only the PostgreSQL runtime library is needed here.
+# apt-get upgrade: install Debian security fixes released after the base image was built
 RUN apt-get update \
+    && apt-get upgrade -y \
     && apt-get install --no-install-recommends -y libpq5 \
     && rm -rf /var/lib/apt/lists/* \
-    && groupadd --system --gid 10001 app \ 
+    && groupadd --system --gid 10001 app \
     && useradd --system \
         --uid 10001 \
         --gid 10001 \
         --home-dir /app \
         --shell /usr/sbin/nologin \
         app
-
 #kubernetes needs a numerical ID to verify that privleges of the container are not escalated. here we have created the user and group with the same ID, so that the container can run as a non-root user with limited privileges. This is a security best practice, as it helps to prevent unauthorized access and limit the impact of any potential security vulnerabilities in the application.
 
 # copying the virtual environment from the builder stage to the runtime stage. This allows us to use the same Python environment and installed packages in the final image, without having to reinstall them. This helps to reduce the size of the final image and improve build times.
 
 COPY --from=builder /opt/venv /opt/venv
+
+
+# runtime stage: only the base Python's copy is left to remove here
+# setuptools/wheel are packaging tools: not needed at runtime (pip show: Required-by is empty), also trivy flaged that pip itself uses an old vulnerable version of seteup tools, since it's only used in teh build stage, it's not needed in the final image.
+RUN /usr/local/bin/python -m pip uninstall -y setuptools wheel pip 
 
 # --chown=app:app: This option sets the ownership of the copied files to the app user and group. This is important for security reasons, as it ensures that the application runs with limited permissions and cannot modify system files or access sensitive data. By setting the ownership of the files to the app user and group, we can ensure that the application only has access to the files it needs to run, and cannot make any changes to the system outside of its designated environment.
 # . . : This specifies the source and destination of the copy operation. The first . refers to the current directory in the build context (i.e., the directory containing the Dockerfile), and the second . refers to the current working directory in the container (i.e., /app). This means that all files and directories in the build context will be copied to the /app directory in the container.
