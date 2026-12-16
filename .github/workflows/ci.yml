@@ -220,3 +220,37 @@ jobs:
           docker run --rm -v "$PWD:/repo" 
           ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
           git --redact --verbose  --no-banner /repo
+
+  #lessons:
+  #$VAR: is data, it's safer to pass it in running commands (run lines), then $#{{}} that becomes part of the code, which risks injection attacks.
+  # so $#{{}} is like an opening that can be rewritten and become part of the command, versus a value that stays data, so always use vars
+  # only applies with run, in other places like name for example it is safe.
+  trivy:
+    name: trivy scanning for ${{matrix.folder}}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false # if one of the iamges scanning fails, don't block the other.
+      matrix:
+        folder: [frontend, backend]
+    env:
+      FOLDER: ${{matrix.folder}} # never use $#{{}} in a run, it's a security risk, instead, use it and env variable
+    steps:
+      - name: Get the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: build the image
+        # rule, a variable inside run always goes into quotes, if not, bash could break them.
+        run: docker build --pull --no-cache -t "$FOLDER:ci" "$FOLDER" # the docker file is $FOLDER so either backend: or frontend
+      - name: export the image to a file
+        run: docker save -o "$RUNNER_TEMP/$FOLDER.tar" "$FOLDER:ci"
+
+      - name: scan with trivy (fail on high and critical that have a FIX)
+        run: >-
+          docker run --rm -v "$RUNNER_TEMP:/scan:ro" 
+          ghcr.io/aquasecurity/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 
+          image --input /scan/$FOLDER.tar --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1
