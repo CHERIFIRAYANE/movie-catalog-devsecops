@@ -1,4 +1,4 @@
-FROM python:3.11-slim-trixie AS builder
+FROM python:3.13-slim-trixie AS builder
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -51,7 +51,7 @@ RUN pip install --upgrade pip \
 
 
 
-FROM python:3.11-slim-trixie AS runtime
+FROM python:3.13-slim-trixie AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
