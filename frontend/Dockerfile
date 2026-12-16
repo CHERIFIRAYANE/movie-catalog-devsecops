@@ -1,4 +1,6 @@
-FROM node:20-alpine AS builder
+FROM node:22-alpine AS builder
+
+
 
 WORKDIR /app
 
@@ -13,7 +15,15 @@ RUN npm ci
 COPY . .
 RUN npm run build
 
-FROM nginxinc/nginx-unprivileged:1.27-alpine
+FROM nginxinc/nginx-unprivileged:1.31-alpine
+
+# the base image runs as user 101: switch to root only to install security fixes, then back
+# switch to root to upgrade the packages of the base image
+# upgrade, no cache
+# swith back to user 101
+USER root 
+RUN apk upgrade --no-cache
+USER 101
 
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=builder /app/dist /usr/share/nginx/html
