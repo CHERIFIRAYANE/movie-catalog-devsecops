@@ -5,6 +5,7 @@ metadata:
   labels:
     app: backend-deployment
   name: backend-deployment
+  namespace: devsecops
 
 spec:
   progressDeadlineSeconds: 600
@@ -25,7 +26,7 @@ spec:
       labels:
         app: backend-deployment
       annotations: # read by the OpenBao Agent injector (on the pod template: the injector acts on pods)
-        vault.hashicorp.com/agent-inject: "true" # add the OpenBao Agent containers to this pod
+        vault.hashicorp.com/agent-inject: "true" # add the OpenBao Agent containers to this pod (the backend pod)
         vault.hashicorp.com/role: "backend" # the OpenBao role to log in with (auth/kubernetes/role/backend)
         vault.hashicorp.com/agent-service-account-token-volume-name: "openbao-token" # the JWT the Agent logs in with (name of the volume below)
         vault.hashicorp.com/agent-inject-secret-secret-key: "secret/data/devsecops/backend" # read this secret -> /vault/secrets/secret-key (the file name is secret-key, the content is the value of SECRET_KEY in the secret)
@@ -38,7 +39,7 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       containers:
-        - image: backend:0.3.0
+        - image: backend:0.3.8
           imagePullPolicy: IfNotPresent
           name: backend
 

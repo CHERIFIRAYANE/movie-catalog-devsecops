@@ -1,12 +1,11 @@
 apiVersion: apps/v1
 kind: Deployment
-
 # Metadate for the deployment object
-
 metadata:
   labels:
     app: frontend-deployment
   name: frontend-deployment
+  namespace: devsecops
 
 # State of the deployment, number of pods, template for the pods, strategy for updating the pods...
 
@@ -23,7 +22,7 @@ spec:
     spec:
       serviceAccountName: frontend #the name of the service account to use for the pod, in this case, the frontend service account, which is defined in the serviceaccounts.yaml file
       containers:
-        - image: frontend:0.3.1
+        - image: frontend:0.3.4 #latest, safest image
           imagePullPolicy: IfNotPresent
           name: frontend
 
