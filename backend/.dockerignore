@@ -9,3 +9,6 @@
 staticfiles
 Dockerfile
 .dockerignore
+# Dev-only files: used by CI and on my PC, not by the running app
+requirements-dev.txt
+.flake8
