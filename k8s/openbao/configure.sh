@@ -1,3 +1,22 @@
+# first we used the root token to log in to openbao, created /secret with the kv engine, which is a kv store in bao, so /secret is a kv mount
+# bao secrets enable -path=secret kv-v2 : so here we enable a kv store in /secret
+# the we put the secret where we want in the kv mount: bao kv put -mount=secret devsecops/backend SECRET_KEY=- : kv: key value store: 
+#-mount=secret: the kv mount we created
+# devsecops/backend: devsecops is just a folder we created
+# backend is the secret itself, but it's like a file, it can contain many key value pairs!
+# also we have to enable kuberntes auth: a policy for the backend role after authentication to allow only reading. 
+
+#secret/                     ← mount
+  #devsecops/                ← folder (just a name prefix)
+    #backend                 ← the secret (like a file)
+      #SECRET_KEY = ...          ← key = value
+      #DATABASE_PASSWORD = ...   ← key = value (what you're adding)
+
+
+
+
+
+
 #!/usr/bin/env bash
 # Configure OpenBao for the movie catalog. Run it after init + unseal.
 # It can be run again safely: it skips what already exists and never overwrites the backend's key.
