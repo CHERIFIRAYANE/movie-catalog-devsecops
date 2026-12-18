@@ -14,9 +14,6 @@
 
 
 
-
-
-
 #!/usr/bin/env bash
 # Configure OpenBao for the movie catalog. Run it after init + unseal.
 # It can be run again safely: it skips what already exists and never overwrites the backend's key.
@@ -69,5 +66,16 @@ if ! bao kv get -mount=secret devsecops/backend >/dev/null 2>&1; then
       'head -c 48 /dev/urandom | base64 | tr -d "\n" | bao kv put -mount=secret devsecops/backend SECRET_KEY=-'
   fi
 fi
+
+# DATABASE_PASSWORD: copied from postgres-secret (it must be the password Postgres really uses: never generate one)
+if ! bao kv get -mount=secret -field=DATABASE_PASSWORD devsecops/backend >/dev/null 2>&1; then
+  if kubectl get secret postgres-secret -n devsecops >/dev/null 2>&1; then
+    kubectl get secret postgres-secret -n devsecops -o jsonpath='{.data.POSTGRES_PASSWORD}' | base64 -d \
+      | bao kv patch -mount=secret devsecops/backend DATABASE_PASSWORD=- # - : what flows from the pipe
+  else
+    echo "postgres-secret not found in devsecops: create it first (see k8s/examples/)"; exit 1
+  fi
+fi
+
 
 echo "OpenBao configured."
