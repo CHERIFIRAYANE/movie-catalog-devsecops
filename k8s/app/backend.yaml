@@ -25,14 +25,35 @@ spec:
       creationTimestamp: null
       labels:
         app: backend-deployment
+
+      # backend pod starts
+      # │
+      # ├─ 1. kubelet gives the pod a token for OpenBao  (projected volume I named it openbao token, audience: openbao)
+      # ├─ 2. Agent logs in to OpenBao with it            (auth/kubernetes, role: backend)
+      # ├─ 3. OpenBao asks the API server: "is this token real?" → yes: SA backend, ns devsecops
+      # ├─ 4. OpenBao gives a token with policy backend-read
+      # ├─ 5. Agent reads secret/devsecops/backend → writes /vault/secrets/secret-key (in memory), and writes /vault/secrets/db-password
+      # └─ 6. Django reads SECRET_KEY_FILE=/vault/secrets/secret-key, and DATABASE_PASSWORD_FILE=/vault/secrets/db-password
+
       annotations: # read by the OpenBao Agent injector (on the pod template: the injector acts on pods)
         vault.hashicorp.com/agent-inject: "true" # add the OpenBao Agent containers to this pod (the backend pod)
+
+        #this two are to allow the agent (the second container in the backend pod) to log to the kuberntes auth method, log in with the role backend
         vault.hashicorp.com/role: "backend" # the OpenBao role to log in with (auth/kubernetes/role/backend)
         vault.hashicorp.com/agent-service-account-token-volume-name: "openbao-token" # the JWT the Agent logs in with (name of the volume below)
+
+        # where we the agent stores teh secret, read the secret in openbao that's found in the /secret kv mount, in the folder we created devsecops, and the secret itself backend
         vault.hashicorp.com/agent-inject-secret-secret-key: "secret/data/devsecops/backend" # read this secret -> /vault/secrets/secret-key (the file name is secret-key, the content is the value of SECRET_KEY in the secret)
         vault.hashicorp.com/agent-inject-template-secret-key:
           | # file content: only the value of SECRET_KEY
           {{- with secret "secret/data/devsecops/backend" -}}{{ .Data.data.SECRET_KEY }}{{- end -}}
+
+        # postgres password
+
+        vault.hashicorp.com/agent-inject-secret-db-password: "secret/data/devsecops/backend" # read this secret -> /vault/secrets/db-password (the file name is db-password, the content is the value of DB_PASSWORD key /secret kv mount we created in openbao in the configuration)
+        vault.hashicorp.com/agent-inject-template-db-password:
+          | # file content: only the value of SECRET_KEY
+          {{- with secret "secret/data/devsecops/backend" -}}{{ .Data.data.DATABASE_PASSWORD }}{{- end -}}
     spec:
       serviceAccountName: backend
       securityContext: # pod level: inherited by every container, including the injected Agents (Pod Security needs seccomp on them too)
@@ -71,13 +92,10 @@ spec:
                   name: postgres-config
                   key: POSTGRES_USER
 
-            - name: DATABASE_PASSWORD # the name of the variable
-              valueFrom:
-                secretKeyRef:
-                  name: postgres-secret
-                  key: POSTGRES_PASSWORD
+            - name: DATABASE_PASSWORD_FILE # the name of the variable
+              value: /vault/secrets/db-password
 
-            - name: SECRET_KEY_FILE # Django reads SECRET_KEY from this file, written in memory by the OpenBao Agent
+            - name: SECRET_KEY_FILE # Django reads SECRET_KEY from /vault/secrets/secret-key that the agent reads and stores in MEMORY in this path, we add _FILE to tell django to read it from this file!
               value: /vault/secrets/secret-key
 
           securityContext:
