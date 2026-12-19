@@ -4,6 +4,8 @@ metadata:
   labels:
     app: postgres-deployment
   name: postgres-deployment
+  namespace: devsecops
+
 spec:
   replicas: 1
   # A statful set creates pods with fixed identities, example: postgres-0 and postgres-1: it has to have a serviceName declaration, used by coreDNS for name resolution
@@ -15,9 +17,9 @@ spec:
 
   template:
     metadata:
-      creationTimestamp: null
       labels:
         app: postgres
+
     spec:
       # serviceaccount for postgres pods
       serviceAccountName: postgres
