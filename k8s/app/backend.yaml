@@ -54,6 +54,15 @@ spec:
         vault.hashicorp.com/agent-inject-template-db-password:
           | # file content: only the value of SECRET_KEY
           {{- with secret "secret/data/devsecops/backend" -}}{{ .Data.data.DATABASE_PASSWORD }}{{- end -}}
+
+        #dynamic credential generation.
+        vault.hashicorp.com/agent-inject-secret-db-creds: "database/creds/app" #database: is the engine, /creds: is the credential generator (like a ticket machine), /app is the recipe we defined in openbao to create the user/ROLE/LOGIN user in the postgres server
+        vault.hashicorp.com/agent-inject-template-db-creds:
+          | #formatting the db-creds secret file, which openbao agent injects into /vault/secrets/db-creds [openbao is the vault server, agent is the client that requets the creds, vault injector is the one that injects the agent to the pod]
+          {{- with secret "database/creds/app" -}} 
+          username={{ .Data.username }}
+          password={{ .Data.password }}
+          {{- end -}}
     spec:
       serviceAccountName: backend
       securityContext: # pod level: inherited by every container, including the injected Agents (Pod Security needs seccomp on them too)
