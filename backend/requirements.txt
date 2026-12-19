@@ -1,5 +1,5 @@
 # Django & REST Framework
-Django==5.2.20
+Django==6.1.4
 djangorestframework==3.18.3
 django-cors-headers==4.9.0
 django-filter==26.2
