@@ -39,6 +39,9 @@ bao policy write backend-read - <<'POLICY'
 path "secret/data/devsecops/backend" {
   capabilities = ["read"]
 }
+path "database/creds/app" {
+  capabilities = ["read"]
+}
 POLICY
 
 # 4. Kubernetes auth: OpenBao checks the pods' JWTs with the API server (TokenReview)
