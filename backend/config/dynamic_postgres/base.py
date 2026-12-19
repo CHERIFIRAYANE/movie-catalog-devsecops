@@ -16,4 +16,3 @@ class DatabaseWrapper(base.DatabaseWrapper):
         params['user'] = creds['username']
         params['password'] = creds['password']
         return params
-
