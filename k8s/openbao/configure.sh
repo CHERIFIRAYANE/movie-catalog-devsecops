@@ -125,10 +125,14 @@ if ! bao read database/config/movie-db >/dev/null 2>&1; then
     plugin_name=postgresql-database-plugin \
     connection_url="postgresql://{{username}}:{{password}}@postgres-service.devsecops.svc:5432/movie_db?sslmode=disable" \
     username=openbao \
-    password=- \
-    allowed_roles=app
+    password=- 
   unset PW
 fi
+
+# The recipes allowed to use this connection. We have two: app generates users in the app_rw group,
+# and migrate generates users in movie_owner, which can change the shape of the tables.
+# It's outside the "if", so it's updated even when the connection already exists
+bao write database/config/movie-db allowed_roles=app,migrate
 
 # Change the lock: OpenBao replaces its own password, on both sides
 bao write -f database/rotate-root/movie-db
@@ -143,5 +147,37 @@ bao write database/roles/app \
 CREATE ROLE "{{name}}" WITH LOGIN PASSWORD '{{password}}' VALID UNTIL '{{expiration}}';
 GRANT app_rw TO "{{name}}";
 SQL
+
+
+#9 migrations, which will use the same openbao user with LOGIN and CREATEROLE attributes, but will get its own recipe, and it's own kuberntes auth role with its own authorization policy
+# 9. Migrations: their own recipe (HOW), policy (WHAT) and login (WHO)
+
+# first, a new recipe in /database/roles called migrate, with the same db connection (movie-db that uses openboa role, we defined earlier)
+
+bao write database/roles/migrate \
+  db_name=movie-db \
+  default_ttl=15m max_ttl=15m \
+  revocation_statements='DROP ROLE IF EXISTS "{{name}}";' \
+  creation_statements=- <<'SQL'
+CREATE ROLE "{{name}}" WITH LOGIN PASSWORD '{{password}}' VALID UNTIL '{{expiration}}';
+GRANT movie_owner TO "{{name}}";
+ALTER ROLE "{{name}}" SET role = 'movie_owner';
+SQL
+
+# second: write a new policy for /database/creds/migrate, the policy name is migrator-read: this policy defined the autorization for the kubernetes auth role
+bao policy write migrator-read - <<'POLICY'
+path "database/creds/migrate" {
+  capabilities = ["read"]
+}
+POLICY
+
+# the kubernetes auth backend role has the service account that can access or authenticate to openbao or vault server, which is the migrator SA, in devsecops namespace, with openbao audience, with the access policy we just defined
+bao write auth/kubernetes/role/migrator \
+  bound_service_account_names=migrator \
+  bound_service_account_namespaces=devsecops \
+  audience=openbao \
+  token_policies=migrator-read \
+  token_ttl=15m token_max_ttl=15m
+
 
 echo "OpenBao configured."
