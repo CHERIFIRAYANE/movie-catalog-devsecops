@@ -125,7 +125,7 @@ if ! bao read database/config/movie-db >/dev/null 2>&1; then
     plugin_name=postgresql-database-plugin \
     connection_url="postgresql://{{username}}:{{password}}@postgres-service.devsecops.svc:5432/movie_db?sslmode=disable" \
     username=openbao \
-    password=- \
+    password=- 
   unset PW
 fi
 
