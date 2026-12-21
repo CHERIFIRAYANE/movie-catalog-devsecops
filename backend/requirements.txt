@@ -11,7 +11,7 @@ PyJWT==2.15.1
 
 # Database
 psycopg2-binary==2.9.13
-psycopg[binary]==3.3.9
+psycopg[binary]==3.3.10
 
 # Server
 gunicorn==27.0.1
