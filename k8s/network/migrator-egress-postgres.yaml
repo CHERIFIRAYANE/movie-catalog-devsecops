@@ -1,0 +1,21 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: migrator-egress-postgres
+  namespace: devsecops
+spec:
+  podSelector:
+    matchLabels:
+      app: migrator #egress from migrator
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: postgres # since network policies match pods and not the deployment objects, so it has to match teh pods and not the deployment object
+      ports:
+        - protocol: TCP
+          port: 5432
+
+#egress: destination port: 5432 postgres container port.
