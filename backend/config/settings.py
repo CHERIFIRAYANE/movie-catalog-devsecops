@@ -8,6 +8,7 @@ from datetime import timedelta
 from pathlib import Path
 from dotenv import load_dotenv
 from django.core.exceptions import ImproperlyConfigured
+from django.core.management.utils import get_random_secret_key
 
 # Load environment variables from .env
 load_dotenv()
@@ -35,7 +36,13 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, os.path.join(BASE_DIR, 'apps'))
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = required_env('SECRET_KEY')
+# The migration Job (MIGRATION_ONLY=True) signs nothing, and its policy can't read the key:
+# it gets a random key, made at start and never stored. If this flag was set on the web
+# server by mistake, login tokens would be signed with an unknown key: broken, not forgeable.
+if os.getenv('MIGRATION_ONLY') == 'True':
+    SECRET_KEY = get_random_secret_key()
+else:
+    SECRET_KEY = required_env('SECRET_KEY')
 
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = os.getenv('DEBUG', 'False') == 'True'
@@ -94,12 +101,14 @@ TEMPLATES = [
 WSGI_APPLICATION = 'config.wsgi.application'
 
 # Database
+DATABASE_ENGINE = os.getenv('DATABASE_ENGINE', 'django.db.backends.postgresql')
 DATABASES = {
     'default': {
-        'ENGINE': os.getenv('DATABASE_ENGINE', 'django.db.backends.postgresql'),
+        'ENGINE': DATABASE_ENGINE,
         'NAME': os.getenv('DATABASE_NAME', 'movie_db'),
         'USER': os.getenv('DATABASE_USER', 'postgres'),
-        'PASSWORD': required_env('DATABASE_PASSWORD'),
+        # With temporary users, the password comes from DATABASE_CREDS_FILE at each connection
+        'PASSWORD': '' if DATABASE_ENGINE == 'config.dynamic_postgres' else required_env('DATABASE_PASSWORD'),
         'HOST': os.getenv('DATABASE_HOST', 'localhost'),
         'PORT': os.getenv('DATABASE_PORT', '5432'),
     }
