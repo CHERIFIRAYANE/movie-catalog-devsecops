@@ -1,0 +1,22 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: postgres-ingress-migrator
+  namespace: devsecops
+spec:
+  podSelector:
+    matchLabels:
+      app: postgres # ingress to postgres
+  policyTypes:
+    - Ingress
+
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: migrator
+
+      ports:
+        - protocol: TCP
+          port: 5432 # be careful, this is the pod port, and not the SERVICE port. (even if in this case they are the same)
+

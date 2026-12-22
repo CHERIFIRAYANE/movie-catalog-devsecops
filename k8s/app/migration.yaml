@@ -1,0 +1,121 @@
+# Migration Job: runs "python manage.py migrate" once, as a temporary Postgres user in movie_owner
+# (it can create and change tables, the backend's app_rw user can't), then stops.
+#BIG NOTE: A job ends when all containers are stopped: JOB pod = the job container + The init vault agent (fetches the ticket once) + the vault agent (renews the ticket at each end of lease)
+# the vault agent runs contineously, so the job never ends, that's why the instruct the injector to only injector the inti agent.
+# migration pod starts
+# │
+# ├─ 1. kubelet gives the pod a JWT of the SA migrator, made for OpenBao (volume openbao-token)
+# ├─ 2. the init Agent logs in to OpenBao with it (auth/kubernetes, role: migrator, with the read only policy we configured in the bash script)
+# ├─ 3. OpenBao gives it a token with the policy migrator-read
+# ├─ 4. the Agent reads database/creds/migrate: OpenBao creates a user in movie_owner, valid 15 min (migrate is the recipe, uses the movie-db connection, openbao temporary users with LOGIN and CREATEROLE attribute, openbao rotated password)
+# |- NOTE: the migration recipe configured in vault/openbao creates a ROLE and assigns it to the movie_owner group, that : owns the tables, and have more permissions on them to be able to perform the migrations.
+# ├─ 5. the Agent writes username + password in /vault/secrets/db-creds (in memory), then stops (agent injects the generated ticket (username, password, lease duration of 15 min))
+# └─ 6. Django reads that file and runs the migrations, then the container stops: the Job is done
+apiVersion: batch/v1 # Jobs are in the "batch" group (Deployments are in "apps")
+kind: Job
+metadata:
+  name: migrate
+  namespace: devsecops
+  labels:
+    app: migrator
+
+spec:
+  backoffLimit: 2 # if it fails, try again at most 2 times
+  activeDeadlineSeconds: 600 # stop it after 10 min: less than the 15-min ticket
+  ttlSecondsAfterFinished: 3600 # delete the Job and its pod 1h after it ends (time to read the logs)
+
+  template:
+    metadata:
+      labels:
+        app: migrator # selected by the 4 NetworkPolicies migrator-egress-* and postgres-ingress-migrator
+
+      annotations: # read by the OpenBao Agent injector when the pod is created
+        vault.hashicorp.com/agent-inject: "true" # add the OpenBao Agent to this pod
+        vault.hashicorp.com/agent-pre-populate-only: "true" # init Agent only: no sidecar, or the pod would never finish
+
+        # the init Agent logs in to OpenBao with the role migrator (auth/kubernetes/role/migrator), using this JWT
+        vault.hashicorp.com/role: "migrator"
+        vault.hashicorp.com/agent-service-account-token-volume-name: "openbao-token" # name of the volume below
+
+        # take a ticket from the migrate recipe -> /vault/secrets/db-creds (the name after "secret-" is the file name)
+        vault.hashicorp.com/agent-inject-secret-db-creds: "database/creds/migrate"
+        vault.hashicorp.com/agent-inject-template-db-creds:
+          | # file content: the format base.py reads
+          {{- with secret "database/creds/migrate" -}}
+          username={{ .Data.username }}
+          password={{ .Data.password }}
+          {{- end -}}
+
+    spec:
+      serviceAccountName: migrator # the WHO for OpenBao: this SA gets the policy migrator-read
+      restartPolicy: Never # a Job needs Never or OnFailure (Always = never finish)
+      securityContext: # pod level: inherited by every container, including the injected Agent (Pod Security needs seccomp)
+        seccompProfile:
+          type: RuntimeDefault
+
+      containers:
+        - name: migrate
+          image: backend:0.3.11 # needs the settings.py with MIGRATION_ONLY
+          imagePullPolicy: IfNotPresent
+          command: ["python", "manage.py", "migrate"] # replaces the image's default command (gunicorn, the web server)
+
+          env: # only what settings.py and the dynamic engine need
+            - name: MIGRATION_ONLY # no SECRET_KEY needed: settings.py makes a random one (migrate signs nothing)
+              value: "True"
+
+            - name: DATABASE_ENGINE # reads the username and password from DATABASE_CREDS_FILE at each connection
+              value: config.dynamic_postgres
+
+            - name: DATABASE_CREDS_FILE # written by the init Agent
+              value: /vault/secrets/db-creds
+
+            - name: DATABASE_HOST
+              valueFrom:
+                configMapKeyRef:
+                  name: postgres-config
+                  key: POSTGRES_HOST
+
+            - name: DATABASE_PORT
+              valueFrom:
+                configMapKeyRef:
+                  name: postgres-config
+                  key: POSTGRES_PORT
+
+            - name: DATABASE_NAME
+              valueFrom:
+                configMapKeyRef:
+                  name: postgres-config
+                  key: POSTGRES_DB
+
+          securityContext:
+            privileged: false # no access to the host
+            readOnlyRootFilesystem: true # can't write to the image's files
+            allowPrivilegeEscalation: false # no sudo
+            runAsNonRoot: true # refuse to start as root
+            runAsUser: 10001
+            runAsGroup: 10001
+            capabilities:
+              drop:
+                - ALL
+
+          volumeMounts:
+            - name: openbao-token # the JWT the Agent logs in with (the injector gives the Agent the same path)
+              mountPath: /var/run/secrets/openbao
+              readOnly: true
+
+          resources:
+            requests:
+              cpu: 250m
+              memory: 250Mi
+            limits:
+              cpu: 500m
+              memory: 500Mi
+
+      volumes:
+        - name: openbao-token
+          projected: # the kubelet asks the API server for a JWT of the SA migrator, made only for OpenBao
+            sources:
+              - serviceAccountToken:
+                  audience: openbao # OpenBao's role requires this audience; the API server refuses this token
+                  expirationSeconds: 600
+                  path: token # the JWT is at /var/run/secrets/openbao/token
