@@ -69,7 +69,7 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       containers:
-        - image: backend:0.3.10
+        - image: backend:0.3.11
           imagePullPolicy: IfNotPresent
           name: backend
 
