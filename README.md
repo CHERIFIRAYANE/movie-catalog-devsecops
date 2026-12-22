@@ -204,12 +204,12 @@ The movie data is not in Git. Download `tmdb_5000_movies.csv` from the [TMDB 500
 ```powershell
 # Frontend: the API URL is baked in at build time (default /api, relative, so Traefik routes it)
 # Runs as non-root nginx (UID 101) on port 8080
-docker build -t frontend:0.3.1 frontend
-kind load docker-image frontend:0.3.1 --name cka
+docker build -t frontend:0.3.4 frontend
+kind load docker-image frontend:0.3.4 --name cka
 
 # Backend: built without secrets, runs as UID 10001
-docker build -t backend:0.3.0 backend
-kind load docker-image backend:0.3.0 --name cka
+docker build -t backend:0.3.11 backend
+kind load docker-image backend:0.3.11 --name cka
 ```
 
 </details>
@@ -300,8 +300,8 @@ kubectl apply -f k8s/app -n devsecops
 kubectl rollout status deployment/backend-deployment -n devsecops   # 2/2: backend + OpenBao Agent
 kubectl rollout status deployment/frontend-deployment -n devsecops
 
-# Create the tables, then import the movies
-kubectl exec -n devsecops deployment/backend-deployment -c backend -- python manage.py migrate
+# The migrate Job (migration.yaml) creates the tables: wait for it, then import the movies
+kubectl wait --for=condition=complete job/migrate -n devsecops --timeout=600s
 kubectl exec -n devsecops deployment/backend-deployment -c backend -- python manage.py import_movies --csv /app/movies.csv
 ```
 
