@@ -95,7 +95,7 @@ spec:
                   name: postgres-config
                   key: POSTGRES_DB
 
-            - name: DATABASE_USER
+            - name: DATABASE_USER # IGNORED: config.dynamic_postgres uses the username from db-creds instead. Each pod gets its own temporary user from OpenBao, shared by all its connections until the ticket is replaced
               valueFrom:
                 configMapKeyRef: # we are only referencing the key, and taking the value of that key
                   name: postgres-config
@@ -104,7 +104,12 @@ spec:
             - name: DATABASE_ENGINE
               value: config.dynamic_postgres
 
-            - name: DATABASE_PASSWORD_FILE # the name of the variable
+            # check for the vault files with  kubectl exec -n devsecops deploy/backend-deployment -c backend -- ls /vault/secrets
+            # it will return three files that hold the secrets: secret-key: is the backend signing key password: stored in the kv engine
+            # db-password: second entry in the same kv engine, holds the postgers sql static password for the postgres superuser
+            # db-creds: holds the dynamic user credentials, random username, random password, and a limited lease duration of 15 minutes.
+
+            - name: DATABASE_PASSWORD_FILE # this is was an entery for the static password with vault/openbao iteration of this project, in production, we will only use dynamic passwrod engine, for learning only
               value: /vault/secrets/db-password
 
             - name: DATABASE_CREDS_FILE # written by the OpenBao Agent
