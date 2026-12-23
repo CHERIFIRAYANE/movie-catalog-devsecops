@@ -19,6 +19,14 @@ metadata:
   labels:
     app: migrator
 
+  #annotation are ignored by the job, but read by argocd.
+
+  # creating the second argocd application based on the app folder, that includes both frontend and backend and the migration job
+  # since migrations are required before starting the backend service. we use a PreSync hook that will run this job before synching the frontend and the backend
+  annotations:
+    argocd.argoproj.io/hook: PreSync # run before the backend and frontend
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation # delete the old Job before creating the new one
+
 spec:
   backoffLimit: 2 # if it fails, try again at most 2 times
   activeDeadlineSeconds: 600 # stop it after 10 min: less than the 15-min ticket
