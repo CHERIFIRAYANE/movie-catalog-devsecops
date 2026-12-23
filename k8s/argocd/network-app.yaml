@@ -1,0 +1,24 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  # source: my github main branch, on the k8s network folder
+  # destination: my local kind cluster.
+  name: network #an argocd application deosn't create in reality anything, it's not a job nor a pod, it's the link between the source and the destination
+  namespace: argocd # Applications live next to Argo CD, not next to your app
+spec:
+  project: default
+
+  source: # FROM where
+    repoURL: https://github.com/CHERIFIRAYANE/movie-catalog-devsecops.git
+    targetRevision: main # the branch to follow
+    path: k8s/network # only this folder
+
+  destination: # TO where, the destination, my current local cluster, running with kind
+    server: https://kubernetes.default.svc # the cluster Argo CD runs in
+    namespace: devsecops # used when a file has no namespace
+
+  # synch policy, we automate the synch where we allow argo to heal the cluster based on the desired state declared in github
+  syncPolicy:
+    automated: # apply changes from Git without a click
+      selfHeal: true # someone changed the cluster by hand: put it back like Git
+      prune: false # a file removed from Git: don't delete it from the cluster

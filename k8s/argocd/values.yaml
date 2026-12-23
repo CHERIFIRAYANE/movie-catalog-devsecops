@@ -1,0 +1,7 @@
+# Parts we don't need yet: saves memory
+dex:
+  enabled: false # login with GitHub, Google...
+notifications:
+  enabled: false # messages to Slack, email...
+applicationSet:
+  replicas: 0 # generates many apps at once, we only have one
