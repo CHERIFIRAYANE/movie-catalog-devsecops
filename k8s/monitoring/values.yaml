@@ -1,0 +1,25 @@
+# Turned on later, one at a time
+grafana:
+  enabled: false
+alertmanager:
+  enabled: false
+
+# In kind, Prometheus can't reach these by default: without this, they would show as "down"
+kubeControllerManager:
+  enabled: false
+kubeScheduler:
+  enabled: false
+kubeEtcd:
+  enabled: false
+kubeProxy:
+  enabled: false
+
+prometheus:
+  prometheusSpec:
+    retention: 2d # keep 2 days of numbers
+    resources:
+      requests:
+        cpu: 200m
+        memory: 400Mi
+      limits:
+        memory: 1Gi # it can't eat all of Docker's memory
