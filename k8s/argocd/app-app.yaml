@@ -1,0 +1,19 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  # source: my github main branch, on the k8s app folder
+  # destination: my local kind cluster.
+  name: movie-app #an argocd application deosn't create in reality anything, it's not a job nor a pod, it's the link between the source and the destination
+  namespace: argocd # Applications live next to Argo CD, not next to your app
+spec:
+  project: default
+
+  source: # FROM where
+    repoURL: https://github.com/CHERIFIRAYANE/movie-catalog-devsecops.git
+    targetRevision: main # the branch to follow
+    path: k8s/app # only this folder, the app folder, that has both frontend and backend and the migration job. The job manifest is annotated with a presynch hook
+
+  destination: # TO where, the destination, my current local cluster, running with kind
+    server: https://kubernetes.default.svc # the cluster Argo CD runs in
+    namespace: devsecops # used when a file has no namespace
+
