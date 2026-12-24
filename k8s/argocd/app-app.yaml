@@ -17,3 +17,8 @@ spec:
     server: https://kubernetes.default.svc # the cluster Argo CD runs in
     namespace: devsecops # used when a file has no namespace
 
+  # synch policy, we automate the synch where we allow argo to heal the cluster based on the desired state declared in github
+  syncPolicy:
+    automated: # apply changes from Git without a click
+      selfHeal: true # someone changed the cluster by hand: put it back like Git
+      prune: false # a file removed from Git: don't delete it from the cluster
