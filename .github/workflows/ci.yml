@@ -260,11 +260,43 @@ jobs:
   # this job first requires all the previous ones to pass, else, job won't run
   # it has a condition: if the event is a push, on the main branch: then run this job, that prints the latest commit ID
   publish:
-    name: publish the images
+    name: publish ${{matrix.folder}}
     needs: [backend, frontend, zizmor, gitleaks, manifests, trivy, cluster]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    strategy:
+      fail-fast: false # if a publish fails, don't block the other
+      matrix:
+        folder: [frontend, backend]
+    permissions:
+      contents: read
+      packages: write # allow the job to write/push the image into the registry
+
+    env:
+      FOLDER: ${{matrix.folder}}
+      IMAGE: ghcr.io/cherifirayane/movie-catalog-devsecops/${{matrix.folder}} #ghcr.io/owner/<image_name>=devsecop/frontend,backend
     steps:
-      - name: show which commit would be published
-        run: echo "I would publish the commit $GITHUB_SHA"
+      - name: Get the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: login to GHCR
+        env:
+          GHCR_TOKEN: ${{ github.token }} #github.token: is the temporary toke that github gives to each job run.
+
+        run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin # sign in to GHCR, using the current job username, and pass the token through a pipe and --password-stdin to avoid printing it
+
+        #building the images
+      - name: build the image
+        # rule, a variable inside run always goes into quotes, if not, bash could break them.
+        run: docker build --pull --no-cache -t "$IMAGE:$GITHUB_SHA" "$FOLDER" # the docker file is $FOLDER so either backend: or frontend
+      # now we push the image with docker push
+      # docker push needs a destination, which is the name itself
+      # EXAMPLE:
+      # ghcr.io / cherifirayane / movie-catalog-devsecops/backend : a3c2735b...
+      # registry      owner                  image                      tag
+
+      - name: push the image to GHCR
+        run: docker push "$IMAGE:$GITHUB_SHA"
