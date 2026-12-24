@@ -256,3 +256,15 @@ jobs:
           docker run --rm -v "$RUNNER_TEMP:/scan:ro" 
           ghcr.io/aquasecurity/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 
           image --input /scan/$FOLDER.tar --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1
+
+  # this job first requires all the previous ones to pass, else, job won't run
+  # it has a condition: if the event is a push, on the main branch: then run this job, that prints the latest commit ID
+  publish:
+    name: publish the images
+    needs: [backend, frontend, zizmor, gitleaks, manifests, trivy, cluster]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: show which commit would be published
+        run: echo "I would publish the commit $GITHUB_SHA"
