@@ -63,7 +63,7 @@ spec:
 
       containers:
         - name: migrate
-          image: backend:0.3.11 # needs the settings.py with MIGRATION_ONLY
+          image: ghcr.io/cherifirayane/movie-catalog-devsecops/backend:55e7e45057591a0448399a03334e5a0220a8fe42
           imagePullPolicy: IfNotPresent
           command: ["python", "manage.py", "migrate"] # replaces the image's default command (gunicorn, the web server)
 

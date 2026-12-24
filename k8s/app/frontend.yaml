@@ -22,7 +22,7 @@ spec:
     spec:
       serviceAccountName: frontend #the name of the service account to use for the pod, in this case, the frontend service account, which is defined in the serviceaccounts.yaml file
       containers:
-        - image: frontend:0.3.4 #latest, safest image
+        - image: ghcr.io/cherifirayane/movie-catalog-devsecops/frontend:55e7e45057591a0448399a03334e5a0220a8fe42 # built and pushed by ci to GHCR, pinned by the commit ID
           imagePullPolicy: IfNotPresent
           name: frontend
 
