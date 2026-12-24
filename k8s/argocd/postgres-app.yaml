@@ -15,5 +15,5 @@ spec:
 
   destination: # TO where, the destination, my current local cluster, running with kind
     server: https://kubernetes.default.svc # the cluster Argo CD runs in
-    namespace: devsecops # used when a file has no namespace
+    namespace: devsecops # used when a file has no namespace, in this case, it's the default devsecops ns.
 
