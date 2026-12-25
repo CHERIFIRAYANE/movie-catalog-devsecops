@@ -272,6 +272,7 @@ jobs:
     permissions:
       contents: read
       packages: write # allow the job to write/push the image into the registry
+      id-token: write # prove this job's identity to sigstore to sign the image with cosign. Sigstore is a community driven effort to prove the provenance of software, by singing the image with short lived keys and certificates.
 
     env:
       FOLDER: ${{matrix.folder}}
@@ -300,3 +301,16 @@ jobs:
 
       - name: push the image to GHCR
         run: docker push "$IMAGE:$GITHUB_SHA"
+
+      - name: install cosign #pinned wiht the SHA hash
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      # a digest = hash of the contents of the image, if one byte changes, the whole hash does too.
+      # that's why we sign the digest and not a tag, cause the tag moves with each new commit.background:
+      # DIGEST: is the variable that will hold the result of docker inspect of the image we pushed to ghcr
+      # docker inspect: returns a list of this form : [name@sha256], this list is called RepoDigests, cause an image could have multiple ones, so we select the first item at index 0
+      # example of a command: docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE: ghcr.io/cherifirayane/movie-catalog-devsecops/${{matrix.folder}}:$GITHUB_SHA, so full name we have set in the variable $IMAGE@sha:digest
+      - name: sign the image
+        run: |
+          DIGEST=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE:$GITHUB_SHA")
+          cosign sign --yes "$DIGEST"
