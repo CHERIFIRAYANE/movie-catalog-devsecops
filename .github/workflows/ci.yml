@@ -297,7 +297,7 @@ jobs:
       # docker push needs a destination, which is the name itself
       # EXAMPLE:
       # ghcr.io / cherifirayane / movie-catalog-devsecops/backend : a3c2735b...
-      # registry      owner                  image                      tag
+      # registry      owner                  image                      tag with the commit SHA
 
       - name: push the image to GHCR
         run: docker push "$IMAGE:$GITHUB_SHA"

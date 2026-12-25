@@ -68,7 +68,7 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       containers:
-        - image: ghcr.io/cherifirayane/movie-catalog-devsecops/backend:85a32ee9271d2eed92bd44254ad3b3f502895a9b
+        - image: ghcr.io/cherifirayane/movie-catalog-devsecops/backend:1cb80ffac4b904bd9fb20b72d5bc4ff0c1f3300d
           imagePullPolicy: IfNotPresent
           name: backend
 
