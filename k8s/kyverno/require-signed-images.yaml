@@ -1,0 +1,46 @@
+apiVersion: policies.kyverno.io/v1
+kind: ImageValidatingPolicy
+metadata:
+  name: require-signed-images
+spec:
+  validationActions: [Audit] # only report for now, refuse nothing
+
+  # WHEN? each time a pod is created or updated in devsecops
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: devsecops
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+
+  # WHICH IMAGES? mine
+  matchImageReferences:
+    - glob: "ghcr.io/cherifirayane/movie-catalog-devsecops/*"
+
+  # SIGNED BY WHOM? my ci.yml, on main
+  attestors:
+    - name: myci
+      cosign:
+        keyless:
+          identities:
+            # the subject: is the signer's identity, as it's written in the certificate (who signed this image)
+            # so here the subject is the address of the workflow that signed it (signed by the ci.yml file, on main branch of my repo)
+            # the issuer: who confirms this identiy?
+            # I trust this identity, because GitHub confirms it
+            - subject: "https://github.com/CHERIFIRAYANE/movie-catalog-devsecops/.github/workflows/ci.yml@refs/heads/main"
+              issuer: "https://token.actions.githubusercontent.com"
+        ctlog:
+          url: "https://rekor.sigstore.dev" # Sigstore's public log, that hold the singature and the certificate, same as GHCR
+
+  validationConfigurations:
+    mutateDigest: false # don't replace my tags with digests
+    verifyDigest: false # accept a tag
+    required: true
+
+  # THE CHECK: each image must have at least 1 valid signature
+  validations:
+    - expression: "images.containers.map(image, verifyImageSignatures(image, [attestors.myci])).all(e, e > 0)"
+      message: "this image is not signed by the ci.yml of movie-catalog-devsecops"
