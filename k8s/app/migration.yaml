@@ -39,6 +39,7 @@ spec:
 
       annotations: # read by the OpenBao Agent injector when the pod is created
         vault.hashicorp.com/agent-inject: "true" # add the OpenBao Agent to this pod
+        vault.hashicorp.com/agent-image: "quay.io/openbao/openbao:2.7.3@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9" # pinned: must match the Kyverno allow list
         vault.hashicorp.com/agent-pre-populate-only: "true" # init Agent only: no sidecar, or the pod would never finish
 
         # the init Agent logs in to OpenBao with the role migrator (auth/kubernetes/role/migrator), using this JWT

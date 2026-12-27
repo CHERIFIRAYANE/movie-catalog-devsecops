@@ -36,6 +36,7 @@ spec:
 
       annotations: # read by the OpenBao Agent injector (on the pod template: the injector acts on pods)
         vault.hashicorp.com/agent-inject: "true" # add the OpenBao Agent containers to this pod (the backend pod)
+        vault.hashicorp.com/agent-image: "quay.io/openbao/openbao:2.7.3@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9" # pinned: must match the Kyverno allow list, all images must be pinned to an exact version and sha digest. best security practice
 
         #this two are to allow the agent (the second container in the backend pod) to log to the kuberntes auth method, log in with the role backend
         vault.hashicorp.com/role: "backend" # the OpenBao role to log in with (auth/kubernetes/role/backend)
