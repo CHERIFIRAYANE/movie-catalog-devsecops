@@ -3,7 +3,7 @@ kind: ImageValidatingPolicy #contacts GHCR to check for the validity of the sign
 metadata:
   name: require-signed-images
 spec:
-  validationActions: [Audit] # only report for now, refuse nothing
+  validationActions: [Deny] # refuse the pod
 
   # WHEN? each time a pod is created or updated in devsecops
   matchConstraints:

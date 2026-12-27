@@ -3,7 +3,7 @@ kind: ValidatingPolicy # validating policy only reads the yaml files and doesn't
 metadata:
   name: allowed-images
 spec:
-  validationActions: [Audit] # only report for now
+  validationActions: [Deny] # refuse the pod
 
   # WHEN? each time a pod is created or updated in devsecops
   matchConstraints:
