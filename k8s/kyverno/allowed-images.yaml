@@ -1,0 +1,38 @@
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy # validating policy only reads the yaml files and doesn't check singatures, by contacting ghcr and checking with cosign
+metadata:
+  name: allowed-images
+spec:
+  validationActions: [Audit] # only report for now
+
+  # WHEN? each time a pod is created or updated in devsecops
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: devsecops
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+
+  variables:
+    # main containers + init containers (if there are any)
+    - name: allContainers
+      expression: "object.spec.containers + object.spec.?initContainers.orValue([])"
+
+    # the images I didn't build: pinned to their exact digest
+    - name: pinnedImages
+      expression: >-
+        [
+        'postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a',
+        'quay.io/openbao/openbao:2.7.3@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9'
+        ]
+
+  # THE CHECK: each image is mine, or on the list
+  validations:
+    - expression: >-
+        variables.allContainers.all(c,
+        c.image.startsWith('ghcr.io/cherifirayane/movie-catalog-devsecops/')
+        || c.image in variables.pinnedImages)
+      message: "an image of this pod is not on the allow list"

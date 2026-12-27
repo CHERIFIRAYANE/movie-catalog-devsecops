@@ -1,5 +1,5 @@
 apiVersion: policies.kyverno.io/v1
-kind: ImageValidatingPolicy
+kind: ImageValidatingPolicy #contacts GHCR to check for the validity of the signature
 metadata:
   name: require-signed-images
 spec:
@@ -13,10 +13,10 @@ spec:
     resourceRules:
       - apiGroups: [""]
         apiVersions: ["v1"]
-        operations: ["CREATE", "UPDATE"]
-        resources: ["pods"]
+        operations: ["CREATE", "UPDATE"] #each time this ressource is created or updated
+        resources: ["pods"] # the ressource is Pods, meaning apply this imagevalidatingpolicy each time a  pod is created or updated.
 
-  # WHICH IMAGES? mine
+  # WHICH IMAGES TO APPLY THIS POLICY ON? my images
   matchImageReferences:
     - glob: "ghcr.io/cherifirayane/movie-catalog-devsecops/*"
 
@@ -42,5 +42,5 @@ spec:
 
   # THE CHECK: each image must have at least 1 valid signature
   validations:
-    - expression: "images.containers.map(image, verifyImageSignatures(image, [attestors.myci])).all(e, e > 0)"
+    - expression: "(images.containers + images.initContainers).map(image, verifyImageSignatures(image, [attestors.myci])).all(e, e > 0)"
       message: "this image is not signed by the ci.yml of movie-catalog-devsecops"
