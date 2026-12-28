@@ -257,8 +257,23 @@ jobs:
           ghcr.io/aquasecurity/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 
           image --input /scan/$FOLDER.tar --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1
 
-  # this job first requires all the previous ones to pass, else, job won't run
-  # it has a condition: if the event is a push, on the main branch: then run this job, that prints the latest commit ID
+  # When: only after all the jobs in "needs" have passed, and only on a push to main (so after a merge, never on a PR)
+  #
+  # The publish job has two parts:
+  # 1. build the image, tag it with the latest commit ID, and push it to GHCR. For this, the job must be allowed to write packages: that's why I set packages: write
+  # 2. sign the image with cosign:
+  #    a. id-token: write lets the job ask GitHub for a token that proves its identity. GitHub creates the ID token and signs it with its private key
+  #    b. Cosign generates two ephemeral keys: a private key to sign the digest of the image, and a public key used later to verify the signature
+  #    c. Cosign gives Sigstore the ID token + the public key (the private key never leaves the job)
+  #    d. Sigstore uses GitHub's public key to verify the token: the identity is confirmed
+  #    e. Sigstore creates a certificate with this identity (attested by GitHub) + the public key, and signs it with Sigstore's private key to prove its validity
+  #    f. Cosign signs the digest of the image with the private key, which is then thrown away
+  #    g. Cosign pushes the signature and the certificate to GHCR, next to the image
+  #
+  # A valid image must pass both checks: the signature + the identity. Kyverno checks this in my cluster:
+  #    - the certificate: does it really come from Sigstore? (using Sigstore's public key)
+  #    - the signature: does it match this image? (using the signature, the image's digest, and the public key in the certificate)
+  #    - the identity in the certificate, already confirmed by Sigstore: does it match my rule? (k8s/kyverno/require-signed-images.yaml)
   publish:
     name: publish ${{matrix.folder}}
     needs: [backend, frontend, zizmor, gitleaks, manifests, trivy, cluster]
