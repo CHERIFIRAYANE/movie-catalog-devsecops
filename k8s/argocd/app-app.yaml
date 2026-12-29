@@ -6,7 +6,7 @@ metadata:
   name: movie-app #an argocd application deosn't create in reality anything, it's not a job nor a pod, it's the link between the source and the destination
   namespace: argocd # Applications live next to Argo CD, not next to your app
 spec:
-  project: default
+  project: default # argo allows to group multiple applications in the same project, default means that every application belongs to a single project
 
   source: # FROM where
     repoURL: https://github.com/CHERIFIRAYANE/movie-catalog-devsecops.git
@@ -14,7 +14,7 @@ spec:
     path: k8s/app # only this folder, the app folder, that has both frontend and backend and the migration job. The job manifest is annotated with a presynch hook
 
   destination: # TO where, the destination, my current local cluster, running with kind
-    server: https://kubernetes.default.svc # the cluster Argo CD runs in
+    server: https://kubernetes.default.svc # the cluster Argo CD runs in. This is an internal service name of the api server in my local kind cluseter. DNS name.
     namespace: devsecops # used when a file has no namespace
 
   # synch policy, we automate the synch where we allow argo to heal the cluster based on the desired state declared in github
