@@ -54,7 +54,7 @@ jobs: # we are handeling a cronjob
           persist-credentials: false
       # CodeQL inti
       # prepares CodeQL
-      - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: ${{ matrix.language }}
           # how codeql reads the code, it doesn't require building (in the case of python, javascript), for languages such as C, we need to build it automatically through "true", or manually through a set of commands
@@ -66,7 +66,7 @@ jobs: # we are handeling a cronjob
           queries: security-extended
         # CodeQL analyzer, builds the database, and runs the queries, in security-extended mode as we defined in the init codeql action
         # NOTE!!!!: analyze (with matrix) doesn't loop, it created three seperate jobs for each language
-      - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           # category = a label on the upload, not a destination (all 3 SARIF go to Security → Code scanning)
           # a new upload replaces only the old set with the SAME label: python never overwrites JS
