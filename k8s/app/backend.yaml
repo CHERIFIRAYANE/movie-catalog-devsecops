@@ -1,7 +1,6 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  generation: 1
   labels:
     app: backend-deployment
   name: backend-deployment
@@ -37,6 +36,7 @@ spec:
 
       annotations: # read by the OpenBao Agent injector (on the pod template: the injector acts on pods)
         vault.hashicorp.com/agent-inject: "true" # add the OpenBao Agent containers to this pod (the backend pod)
+        vault.hashicorp.com/agent-image: "quay.io/openbao/openbao:2.7.3@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9" # pinned: must match the Kyverno allow list, all images must be pinned to an exact version and sha digest. best security practice
 
         #this two are to allow the agent (the second container in the backend pod) to log to the kuberntes auth method, log in with the role backend
         vault.hashicorp.com/role: "backend" # the OpenBao role to log in with (auth/kubernetes/role/backend)
@@ -69,7 +69,7 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       containers:
-        - image: backend:0.3.10
+        - image: ghcr.io/cherifirayane/movie-catalog-devsecops/backend:1cb80ffac4b904bd9fb20b72d5bc4ff0c1f3300d
           imagePullPolicy: IfNotPresent
           name: backend
 
@@ -95,7 +95,7 @@ spec:
                   name: postgres-config
                   key: POSTGRES_DB
 
-            - name: DATABASE_USER
+            - name: DATABASE_USER # IGNORED: config.dynamic_postgres uses the username from db-creds instead. Each pod gets its own temporary user from OpenBao, shared by all its connections until the ticket is replaced
               valueFrom:
                 configMapKeyRef: # we are only referencing the key, and taking the value of that key
                   name: postgres-config
@@ -104,7 +104,12 @@ spec:
             - name: DATABASE_ENGINE
               value: config.dynamic_postgres
 
-            - name: DATABASE_PASSWORD_FILE # the name of the variable
+            # check for the vault files with  kubectl exec -n devsecops deploy/backend-deployment -c backend -- ls /vault/secrets
+            # it will return three files that hold the secrets: secret-key: is the backend signing key password: stored in the kv engine
+            # db-password: second entry in the same kv engine, holds the postgers sql static password for the postgres superuser
+            # db-creds: holds the dynamic user credentials, random username, random password, and a limited lease duration of 15 minutes.
+
+            - name: DATABASE_PASSWORD_FILE # this is was an entery for the static password with vault/openbao iteration of this project, in production, we will only use dynamic passwrod engine, for learning only
               value: /vault/secrets/db-password
 
             - name: DATABASE_CREDS_FILE # written by the OpenBao Agent
@@ -150,7 +155,7 @@ spec:
 
           readinessProbe:
             httpGet:
-              path: /api/health/
+              path: /api/ready/
               port: 8000
               httpHeaders:
                 - name: Host

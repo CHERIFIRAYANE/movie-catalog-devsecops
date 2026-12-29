@@ -6,7 +6,7 @@ from django.urls import path, include
 from rest_framework import routers
 from rest_framework_simplejwt.views import TokenRefreshView
 from movies.views import (
-    MovieViewSet, FavoriteViewSet, HealthCheckView, advanced_search,
+    MovieViewSet, FavoriteViewSet, HealthCheckView, ReadinessView, advanced_search,
     search_autocomplete, recommendations, register, login, verify_email, resend_verification,
     user_profile, update_profile
 )
@@ -39,5 +39,6 @@ urlpatterns = [
         # Standard REST endpoints
         path('', include(router.urls)),
         path('health/', HealthCheckView.as_view(), name='health'),
+        path('ready/', ReadinessView.as_view(), name='ready'),
     ])),
 ]

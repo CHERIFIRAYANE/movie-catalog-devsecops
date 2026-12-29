@@ -15,6 +15,7 @@ from django.contrib.auth import authenticate
 from django.contrib.auth.models import User
 from django.core.cache import cache
 from django.core.mail import send_mail
+from django.db import connection
 from django.db.models import Q
 from django.utils import timezone
 from movies.models import Movie, Favorite, EmailVerification, UserProfile
@@ -67,27 +68,27 @@ def _invalidate_recommendations_cache(user_id):
 
 
 class HealthCheckView(APIView):
-    """
-    Simple health check endpoint for local and future deployment checks.
-    """
+    """Liveness: the process answers. No database check, so a Postgres outage never restarts the pod."""
     permission_classes = [AllowAny]
 
     def get(self, request):
-        """Return health status."""
-        try:
-            # Test database connection
-            Movie.objects.count()
-            db_status = 'connected'
-        except Exception:
-            # public endpoint: never return the exception text (host, tables...), keep it in the server logs
-            logger.exception('Health check: database unreachable')
-            db_status = 'error'
+        return Response({'status': 'healthy'})
 
-        return Response({
-            'status': 'healthy',
-            'database': db_status,
-            'cache': 'local',
-        })
+
+class ReadinessView(APIView):
+    """Readiness: can this pod serve users? Answers 503 when the database is unreachable."""
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute('SELECT 1')
+        except Exception:
+            # public endpoint: keep the details in the server logs only
+            logger.exception('Readiness check: database unreachable')
+            return Response({'status': 'not ready'}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+
+        return Response({'status': 'ready'})
 
 
 class MovieViewSet(viewsets.ReadOnlyModelViewSet):

@@ -19,6 +19,14 @@ metadata:
   labels:
     app: migrator
 
+  #annotation are ignored by the job, but read by argocd.
+
+  # creating the second argocd application based on the app folder, that includes both frontend and backend and the migration job
+  # since migrations are required before starting the backend service. we use a PreSync hook that will run this job before synching the frontend and the backend
+  annotations:
+    argocd.argoproj.io/hook: PreSync # run before the backend and frontend
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation # delete the old Job before creating the new one
+
 spec:
   backoffLimit: 2 # if it fails, try again at most 2 times
   activeDeadlineSeconds: 600 # stop it after 10 min: less than the 15-min ticket
@@ -31,6 +39,7 @@ spec:
 
       annotations: # read by the OpenBao Agent injector when the pod is created
         vault.hashicorp.com/agent-inject: "true" # add the OpenBao Agent to this pod
+        vault.hashicorp.com/agent-image: "quay.io/openbao/openbao:2.7.3@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9" # pinned: must match the Kyverno allow list
         vault.hashicorp.com/agent-pre-populate-only: "true" # init Agent only: no sidecar, or the pod would never finish
 
         # the init Agent logs in to OpenBao with the role migrator (auth/kubernetes/role/migrator), using this JWT
@@ -55,7 +64,7 @@ spec:
 
       containers:
         - name: migrate
-          image: backend:0.3.11 # needs the settings.py with MIGRATION_ONLY
+          image: ghcr.io/cherifirayane/movie-catalog-devsecops/backend:1cb80ffac4b904bd9fb20b72d5bc4ff0c1f3300d
           imagePullPolicy: IfNotPresent
           command: ["python", "manage.py", "migrate"] # replaces the image's default command (gunicorn, the web server)
 

@@ -33,7 +33,7 @@ spec:
           type: RuntimeDefault
       #container configuration
       containers:
-        - image: postgres:16
+        - image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a # 16.16, the same as in ci.yml, pinned with its sha digest
           name: postgres
           #security context at container level
           securityContext:

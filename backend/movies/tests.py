@@ -2,6 +2,7 @@
 Tests for movies app models and views.
 """
 from datetime import date
+from unittest.mock import patch
 from django.test import TestCase
 from django.contrib.auth.models import User
 from movies.models import Movie, Favorite
@@ -101,6 +102,16 @@ class MovieAPITest(TestCase):
         response = self.client.get('/api/health/')
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data['status'], 'healthy')
+
+    def test_ready_when_database_works(self):
+        response = self.client.get('/api/ready/')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+    @patch('movies.views.connection')
+    def test_database_down(self, fake_connection):
+        fake_connection.cursor.side_effect = Exception('database down')
+        self.assertEqual(self.client.get('/api/ready/').status_code, 503)
+        self.assertEqual(self.client.get('/api/health/').status_code, 200)
 
 
 class FavoriteAPITest(TestCase):

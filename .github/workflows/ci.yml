@@ -157,11 +157,13 @@ jobs:
         # summary: print a summary of the validation results
         # kubernetes-version 1.34.0: validate against Kubernetes v1.34 schemas
         # ignore-filename-pattern 'values\.yaml' k8s/: ignore any file named values.yaml (common in Helm charts, like the openBao chart we used in this project) under the k8s/ directory, and validate all other files under k8s/
-
+        # -schema-location: default, kubeconform compares against known kuberntes schemas, Argo CD applications aren't one of them, so check in default, else, use the argocd schema from this public github repo(which was checked, and pinned to the last commit)
         run: >- # run a container (create +start)
           docker run --rm -v "$PWD:/repo" -w /repo
           ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e
           -strict -summary -kubernetes-version 1.34.0
+          -schema-location default 
+          -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/5cf8adaf773374bd153ba7e0fd37d8fc955e750c/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
           -ignore-filename-pattern 'values\.yaml' k8s/
 
   cluster: # cluster job: dry run the kubernetes manifest against a real kind cluster
@@ -254,3 +256,76 @@ jobs:
           docker run --rm -v "$RUNNER_TEMP:/scan:ro" 
           ghcr.io/aquasecurity/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 
           image --input /scan/$FOLDER.tar --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1
+
+  # When: only after all the jobs in "needs" have passed, and only on a push to main (so after a merge, never on a PR)
+  #
+  # The publish job has two parts:
+  # 1. build the image, tag it with the latest commit ID, and push it to GHCR. For this, the job must be allowed to write packages: that's why I set packages: write
+  # 2. sign the image with cosign:
+  #    a. id-token: write lets the job ask GitHub for a token that proves its identity. GitHub creates the ID token and signs it with its private key
+  #    b. Cosign generates two ephemeral keys: a private key to sign the digest of the image, and a public key used later to verify the signature
+  #    c. Cosign gives Sigstore the ID token + the public key (the private key never leaves the job)
+  #    d. Sigstore uses GitHub's public key to verify the token: the identity is confirmed
+  #    e. Sigstore creates a certificate with this identity (attested by GitHub) + the public key, and signs it with Sigstore's private key to prove its validity
+  #    f. Cosign signs the digest of the image with the private key, which is then thrown away
+  #    g. Cosign pushes the signature and the certificate to GHCR, next to the image
+  #
+  # A valid image must pass both checks: the signature + the identity. Kyverno checks this in my cluster:
+  #    - the certificate: does it really come from Sigstore? (using Sigstore's public key)
+  #    - the signature: does it match this image? (using the signature, the image's digest, and the public key in the certificate)
+  #    - the identity in the certificate, already confirmed by Sigstore: does it match my rule? (k8s/kyverno/require-signed-images.yaml)
+  publish:
+    name: publish ${{matrix.folder}}
+    needs: [backend, frontend, zizmor, gitleaks, manifests, trivy, cluster]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false # if a publish fails, don't block the other
+      matrix:
+        folder: [frontend, backend]
+    permissions:
+      contents: read
+      packages: write # allow the job to write/push the image into the registry
+      id-token: write # prove this job's identity to sigstore to sign the image with cosign. Sigstore is a community driven effort to prove the provenance of software, by singing the image with short lived keys and certificates.
+
+    env:
+      FOLDER: ${{matrix.folder}}
+      IMAGE: ghcr.io/cherifirayane/movie-catalog-devsecops/${{matrix.folder}} #ghcr.io/owner/<image_name>=devsecop/frontend,backend
+    steps:
+      - name: Get the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: login to GHCR
+        env:
+          GHCR_TOKEN: ${{ github.token }} #github.token: is the temporary toke that github gives to each job run.
+
+        run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin # sign in to GHCR, using the current job username, and pass the token through a pipe and --password-stdin to avoid printing it
+
+        #building the images
+      - name: build the image
+        # rule, a variable inside run always goes into quotes, if not, bash could break them.
+        run: docker build --pull --no-cache -t "$IMAGE:$GITHUB_SHA" "$FOLDER" # the docker file is $FOLDER so either backend: or frontend
+      # now we push the image with docker push
+      # docker push needs a destination, which is the name itself
+      # EXAMPLE:
+      # ghcr.io / cherifirayane / movie-catalog-devsecops/backend : a3c2735b...
+      # registry      owner                  image                      tag with the commit SHA
+
+      - name: push the image to GHCR
+        run: docker push "$IMAGE:$GITHUB_SHA"
+
+      - name: install cosign #pinned wiht the SHA hash
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      # a digest = hash of the contents of the image, if one byte changes, the whole hash does too.
+      # that's why we sign the digest and not a tag, cause the tag moves with each new commit.background:
+      # DIGEST: is the variable that will hold the result of docker inspect of the image we pushed to ghcr
+      # docker inspect: returns a list of this form : [name@sha256], this list is called RepoDigests, cause an image could have multiple ones, so we select the first item at index 0
+      # example of a command: docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE: ghcr.io/cherifirayane/movie-catalog-devsecops/${{matrix.folder}}:$GITHUB_SHA, so full name we have set in the variable $IMAGE@sha:digest
+      - name: sign the image
+        run: |
+          DIGEST=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE:$GITHUB_SHA")
+          cosign sign --yes "$DIGEST"
