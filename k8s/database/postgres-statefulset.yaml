@@ -60,7 +60,11 @@ spec:
             # Set to a sub-folder of the mounted volume, because the volume root can
             # contain "lost+found" and PostgreSQL refuses to initialize in a
             # non-empty directory.
-            - name: PGDATA
+            # /var/lib/postgresql/data/pgdata      ← my PVC (currently around 67 MB)
+            #├── base/              the tables: the movies, the users...
+            #├── pg_wal/            the journal of the latest changes
+            #└── postgresql.conf    the configuration
+            - name: PGDATA # the pvc is mounted is mounted to the path /var/lib/postgresql/data
               value: /var/lib/postgresql/data/pgdata
 
           volumeMounts:
