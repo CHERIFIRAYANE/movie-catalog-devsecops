@@ -132,7 +132,7 @@ fi
 # The recipes allowed to use this connection. We have two: app generates users in the app_rw group,
 # and migrate generates users in movie_owner, which can change the shape of the tables.
 # It's outside the "if", so it's updated even when the connection already exists
-bao write database/config/movie-db allowed_roles=app,migrate
+bao write database/config/movie-db allowed_roles=app,migrate,backup
 
 # Change the lock: OpenBao replaces its own password, on both sides
 bao write -f database/rotate-root/movie-db
@@ -179,5 +179,45 @@ bao write auth/kubernetes/role/migrator \
   token_policies=migrator-read \
   token_ttl=15m token_max_ttl=15m
 
+
+
+#==============================================
+# This is the postgres job setup: I have already got the postgres job azure service principal and put in a kv secret file called backup in vault/openbao in secret/devsecops/backup
+#==============================================
+
+# create a read only policy on that secret file in that secret kv path
+# 10. Backup job: may only read the Azure password
+
+pg <<'SQL'
+GRANT pg_read_all_data TO openbao WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;
+SQL
+
+
+# this backup recipe can generate the credentials, cause it's reading the ticket engine
+bao policy write backup-read - <<'POLICY'
+path "secret/data/devsecops/backup" {
+  capabilities = ["read"]
+}
+path "database/creds/backup" {
+  capabilities = ["read"]
+}
+POLICY
+
+bao write database/roles/backup \
+  db_name=movie-db \
+  default_ttl=15m max_ttl=15m \
+  revocation_statements='DROP ROLE IF EXISTS "{{name}}";' \
+  creation_statements=- <<'SQL'
+CREATE ROLE "{{name}}" WITH LOGIN PASSWORD '{{password}}' VALID UNTIL '{{expiration}}';
+GRANT pg_read_all_data TO "{{name}}";
+SQL
+
+
+bao write auth/kubernetes/role/backup \
+  bound_service_account_names=backup \
+  bound_service_account_namespaces=devsecops \
+  audience=openbao \
+  token_policies=backup-read \
+  token_ttl=15m token_max_ttl=15m
 
 echo "OpenBao configured."
